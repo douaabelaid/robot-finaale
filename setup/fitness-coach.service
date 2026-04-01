@@ -1,0 +1,25 @@
+[Unit]
+Description=Robot-Gym Fitness Coach
+After=bluetooth.target sound.target network.target
+Wants=bluetooth.target sound.target
+
+[Service]
+Type=simple
+User=%USER%
+Group=%USER%
+WorkingDirectory=%INSTALL_DIR%
+ExecStart=/usr/bin/python3 %INSTALL_DIR%/jetson_client/main.py
+Restart=on-failure
+RestartSec=10
+StandardOutput=append:%INSTALL_DIR%/logs/coach.log
+StandardError=append:%INSTALL_DIR%/logs/coach.err
+
+# Variables d'environnement
+Environment="PYTHONUNBUFFERED=1"
+Environment="DISPLAY=:0"
+
+# Limites de resources
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

@@ -46,3 +46,15 @@ server:
   port: 5000
   timeout_sec: 8
   health_check: true
+# â"€â"€ HARDWARE - LCD DISPLAY (HD44780 via I2C) â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€
+lcd:
+  enabled: true
+  i2c_address: 0x27  # Adresse I2C du PCF8574 (peut Ãªtre 0x3F sur certains modules)
+  bus: 1             # Bus I2C (1 pour Jetson Nano)
+
+# â"€â"€ HARDWARE - BLUETOOTH AUDIO â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€
+bluetooth:
+  enabled: true
+  device_mac: "auto"         # "auto" pour scan automatique, ou "XX:XX:XX:XX:XX:XX" pour MAC fixe
+  auto_connect: true         # Connexion automatique au dÃ©marrage
+  device_name: "Speaker"     # Nom de l'appareil Ã  chercher en mode auto (optionnel)

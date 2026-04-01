@@ -139,3 +139,175 @@ Follow the 8-week plan:
 ---
 
 **Ready to test? Run:** `python main.py` 🏋️
+
+---
+
+## 🔌 HARDWARE INTEGRATION (Jetson Nano)
+
+### LCD Display (HD44780 16x2)
+
+**Hardware:**
+- LCD HD44780 16x2 avec I2C (PCF8574)
+- Connexion I2C sur bus 1
+- Adresse par défaut: 0x27 (ou 0x3F)
+
+**Installation:**
+```bash
+pip3 install smbus2
+```
+
+**Configuration:** `config/config.yaml`
+```yaml
+lcd:
+  enabled: true
+  i2c_address: 0x27
+  bus: 1
+```
+
+**Test:**
+```bash
+cd jetson_client
+python3 lcd_display.py
+```
+
+**Affichage:**
+- Boot : "ROBOT-GYM v1.0 | Initialisation"
+- Ready : "SYSTEM READY | Attente..."
+- Locked : "ACTIF | Reps: 12"
+- Error : "ERREUR | Genoux!"
+
+**Fallback:** Fonctionne sans matériel (warnings uniquement)
+
+---
+
+### Bluetooth Audio
+
+**Hardware:**
+- Enceinte/casque Bluetooth
+- PulseAudio + Bluez
+
+**Installation:**
+```bash
+sudo apt-get install -y bluetooth bluez pulseaudio pulseaudio-module-bluetooth
+```
+
+**Configuration:** `config/config.yaml`
+```yaml
+bluetooth:
+  enabled: true
+  device_mac: "auto"         # ou "XX:XX:XX:XX:XX:XX"
+  auto_connect: true
+  device_name: "Speaker"     # pour auto-scan
+```
+
+**Test:**
+```bash
+cd jetson_client
+python3 bluetooth_audio.py
+```
+
+**Fonctionnalités:**
+- Auto-découverte d'appareils
+- Pairing automatique
+- Routing PulseAudio
+- Reconnexion si perte
+
+**Fallback:** Fonctionne sans Bluetooth (warnings uniquement)
+
+---
+
+### Auto-Start (Service Systemd)
+
+**Installation:**
+```bash
+cd setup
+sudo ./install_autostart.sh
+```
+
+**Service démarre automatiquement après:**
+- ✅ Bluetooth ready
+- ✅ Audio ready
+- ✅ Network ready
+
+**Logs:**
+- Fichiers : `~/robot-gym/logs/coach.log`
+- Système : `sudo journalctl -u fitness-coach -f`
+
+**Commandes:**
+```bash
+sudo systemctl status fitness-coach   # Statut
+sudo systemctl restart fitness-coach  # Redémarrer
+sudo systemctl stop fitness-coach     # Arrêter
+```
+
+**Désinstallation:**
+```bash
+cd setup
+sudo ./uninstall_autostart.sh
+```
+
+**Restart automatique:** Si crash, redémarre après 10s
+
+---
+
+## 🧪 Test Hardware
+
+### Vérifier I2C (LCD)
+```bash
+sudo i2cdetect -y 1
+# Doit montrer 0x27 ou 0x3F
+```
+
+### Vérifier Bluetooth
+```bash
+hciconfig
+bluetoothctl scan on
+```
+
+### Test Complet
+```bash
+cd jetson_client
+python3 main.py
+# LCD doit afficher "ROBOT-GYM v1.0"
+# Bluetooth doit se connecter si auto_connect: true
+```
+
+---
+
+## 📂 Nouveaux Fichiers
+
+```
+robot-gym/
+├── jetson_client/
+│   ├── lcd_display.py         ✨ Driver LCD I2C
+│   ├── bluetooth_audio.py     ✨ Gestionnaire BT
+│   └── main.py                🔄 Intégration LCD+BT
+├── setup/
+│   ├── fitness-coach.service  ✨ Service systemd
+│   ├── install_autostart.sh   ✨ Installation auto-start
+│   ├── uninstall_autostart.sh ✨ Désinstallation
+│   └── README.md              ✨ Documentation
+├── tests/
+│   └── README.md              ✨ Guide de test
+└── config/
+    └── config.yaml            🔄 Sections lcd + bluetooth
+```
+
+---
+
+## 🎯 Mode Sans Matériel (PC)
+
+**Développement sur PC :**
+- LCD : warnings mais pas de crash
+- BT : warnings mais pas de crash
+- Application fonctionne normalement
+
+**Désactiver complètement :** `config/config.yaml`
+```yaml
+lcd:
+  enabled: false
+bluetooth:
+  enabled: false
+```
+
+---
