@@ -1,6 +1,7 @@
 """
 MAIN.PY - FITNESS COACH V2 - Jetson Client
 Streams video to PC via MJPEG + sends coaching requests via HTTP
+Includes LCD display + Bluetooth audio + systemd autostart support
 Date: 2025
 """
 
@@ -22,8 +23,20 @@ from coaching_client import CoachingClient
 from tts_engine      import TTSEngine
 from person_tracker  import PersonTracker
 
+try:
+    from lcd_display import LCDDisplay
+    _LCD_AVAILABLE = True
+except ImportError:
+    _LCD_AVAILABLE = False
 
-# â”€â”€ Constants â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+try:
+    from bluetooth_audio import BluetoothAudio
+    _BT_AVAILABLE = True
+except ImportError:
+    _BT_AVAILABLE = False
+
+
+# ── Constants ──────────────────────────────────────────────────────────────────
 CONFIG_PATH      = "config/config.yaml"
 SESSION_DURATION = 30 * 60
 
@@ -43,7 +56,7 @@ STREAM_PORT    = 5001
 STREAM_QUALITY = 60  # JPEG quality (0-100)
 
 
-# â”€â”€ Video Streamer â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── Video Streamer ─────────────────────────────────────────────────────────────
 class VideoStreamer:
     """Streams frames to PC via TCP socket (MJPEG)"""
 
@@ -69,10 +82,10 @@ class VideoStreamer:
             self.running = True
             self._thread = threading.Thread(target=self._accept_loop, daemon=True)
             self._thread.start()
-            print(f"ðŸ“¡ Video stream server started on port {self.port}")
+            print(f"📡 Video stream server started on port {self.port}")
             print(f"   Waiting for PC ({self.host}) to connect...")
         except Exception as e:
-            print(f"âš ï¸  Streamer error: {e}")
+            print(f"⚠️  Streamer error: {e}")
 
     def _accept_loop(self):
         """Accept PC connection and stream frames"""
@@ -81,13 +94,13 @@ class VideoStreamer:
                 conn, addr = self.sock.accept()
                 self.conn = conn
                 self._connected = True
-                print(f"âœ… PC connected for video stream: {addr}")
+                print(f"✅ PC connected for video stream: {addr}")
                 self._stream_loop()
             except socket.timeout:
                 continue
             except Exception as e:
                 if self.running:
-                    print(f"âš ï¸  Stream accept error: {e}")
+                    print(f"⚠️  Stream accept error: {e}")
                 self._connected = False
 
     def _stream_loop(self):
@@ -100,7 +113,6 @@ class VideoStreamer:
                     time.sleep(0.01)
                     continue
 
-                # Encode to JPEG
                 ret, encoded = cv2.imencode(
                     '.jpg', frame,
                     [cv2.IMWRITE_JPEG_QUALITY, STREAM_QUALITY]
@@ -109,11 +121,10 @@ class VideoStreamer:
                     continue
 
                 data = encoded.tobytes()
-                # Send size then data
                 self.conn.sendall(struct.pack('>I', len(data)) + data)
 
             except Exception as e:
-                print(f"âš ï¸  Stream send error: {e}")
+                print(f"⚠️  Stream send error: {e}")
                 self._connected = False
                 self.conn = None
                 break
@@ -131,24 +142,24 @@ class VideoStreamer:
         if self.conn:
             try:
                 self.conn.close()
-            except:
+            except Exception:
                 pass
         if self.sock:
             try:
                 self.sock.close()
-            except:
+            except Exception:
                 pass
-        print("ðŸ›‘ VideoStreamer stopped")
+        print("🛑 VideoStreamer stopped")
 
 
-# â”€â”€ Config loader â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── Config loader ──────────────────────────────────────────────────────────────
 def load_config(path: str) -> dict:
     if os.path.exists(path):
         with open(path, 'r') as f:
             cfg = yaml.safe_load(f)
-        print(f"âœ… Configuration chargÃ©e depuis {path}")
+        print(f"✅ Configuration loaded from {path}")
         return cfg
-    print(f"âš ï¸  Config introuvable ({path}) â€” valeurs par dÃ©faut")
+    print(f"⚠️  Config not found ({path}) — using defaults")
     return {
         'camera':  {'width': 640, 'height': 480, 'fps': 30},
         'pose':    {'min_detection_confidence': 0.5, 'min_tracking_confidence': 0.5},
@@ -159,7 +170,7 @@ def load_config(path: str) -> dict:
     }
 
 
-# â”€â”€ HUD drawing â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── HUD drawing ────────────────────────────────────────────────────────────────
 def draw_hud(frame, analysis, exercise, tracker_status, fps, detections, streaming):
     h, w, _ = frame.shape
 
@@ -175,7 +186,7 @@ def draw_hud(frame, analysis, exercise, tracker_status, fps, detections, streami
 
     # Stream indicator
     stream_color = COLOR_GREEN if streaming else COLOR_RED
-    stream_text  = "â— LIVE" if streaming else "â— NO VIEWER"
+    stream_text  = "● LIVE" if streaming else "● NO VIEWER"
     cv2.putText(frame, stream_text, (w - 130, 20),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.5, stream_color, 2)
 
@@ -195,7 +206,7 @@ def draw_hud(frame, analysis, exercise, tracker_status, fps, detections, streami
     cv2.putText(frame, f"People: {detections}", (w // 2 - 50, 32),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.55, COLOR_WHITE, 1)
 
-    # Left panel â€” Angles
+    # Left panel – Angles
     y = 75
     cv2.putText(frame, "ANGLES", (10, y),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.5, COLOR_CYAN, 1)
@@ -210,7 +221,7 @@ def draw_hud(frame, analysis, exercise, tracker_status, fps, detections, streami
     }
     for key, label in angle_map.items():
         if key in angles:
-            cv2.putText(frame, f"{label}: {angles[key]:.0f}Â°", (10, y),
+            cv2.putText(frame, f"{label}: {angles[key]:.0f}°", (10, y),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.48, COLOR_WHITE, 1)
             y += 20
 
@@ -246,24 +257,45 @@ def draw_hud(frame, analysis, exercise, tracker_status, fps, detections, streami
     return frame
 
 
-# â”€â”€ Main â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── Main ───────────────────────────────────────────────────────────────────────
 def main():
     print("=" * 60)
-    print("ðŸ‹ï¸  FITNESS COACH V2 â€” Jetson Client")
+    print("🏋️  FITNESS COACH V2 – Jetson Client")
     print(f"   Streaming video to PC: {PC_IP}:{STREAM_PORT}")
     print("=" * 60)
     print("Controls (SSH keyboard):")
-    print("  q      â†’ Quit")
-    print("  SPACE  â†’ Lock onto person")
-    print("  u      â†’ Unlock user")
-    print("  r      â†’ Reset reps")
-    print("  1      â†’ Squat")
-    print("  2      â†’ Pushup")
+    print("  q      → Quit")
+    print("  SPACE  → Lock onto person")
+    print("  u      → Unlock user")
+    print("  r      → Reset reps")
+    print("  1      → Squat")
+    print("  2      → Pushup")
     print()
 
     config = load_config(CONFIG_PATH)
 
-    print("ðŸ”§ Initialisation des modules...")
+    # ── LCD Display ───────────────────────────────────────────────────────────
+    lcd = None
+    if _LCD_AVAILABLE and config.get('lcd', {}).get('enabled', True):
+        lcd = LCDDisplay(config.get('lcd', {}))
+        lcd.start()
+        lcd.show_boot()
+    else:
+        print("ℹ️  LCD module not loaded (lcd_display.py not found or disabled in config)")
+
+    # ── Bluetooth Audio ───────────────────────────────────────────────────────
+    bt = None
+    if _BT_AVAILABLE and config.get('bluetooth', {}).get('enabled', True):
+        bt = BluetoothAudio(config.get('bluetooth', {}))
+        if bt.connect():
+            bt.set_as_default_sink()
+            if lcd:
+                lcd.show("BT Connected", bt.get_status().get('device', 'Speaker')[:16])
+            time.sleep(1)
+    else:
+        print("ℹ️  Bluetooth module not loaded (bluetooth_audio.py not found or disabled in config)")
+
+    print("🔧 Initializing modules...")
 
     # Camera
     cam_cfg = config.get('camera', {})
@@ -273,7 +305,9 @@ def main():
         device = cam_cfg.get('device', 0)
     )
     if not camera.start():
-        print("âŒ Ã‰chec dÃ©marrage camÃ©ra")
+        print("❌ Camera failed to start")
+        if lcd:
+            lcd.show_error("Camera failed")
         sys.exit(1)
 
     # Modules
@@ -293,11 +327,12 @@ def main():
     fps_timer        = time.time()
     current_fps      = 0.0
 
-    # SSH keyboard control (non-blocking stdin)
     import select
 
     tts.speak("Fitness Coach ready. Open viewer on PC.", priority=True)
-    print("\nâœ… System ready!")
+    if lcd:
+        lcd.show_ready()
+    print("\n✅ System ready!")
     print(f"   On your PC run: python pc_viewer.py")
     print(f"   Then type commands here: q=quit, space=lock, u=unlock, r=reset, 1=squat, 2=pushup\n")
 
@@ -350,6 +385,19 @@ def main():
                     cv2.putText(frame, "Type SPACE to lock", (x1, y1 - 10),
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.5, COLOR_ORANGE, 1)
 
+            # Update LCD every 30 frames
+            if lcd and frame_count % 30 == 0:
+                ts = tracker_status
+                if ts['locked']:
+                    lcd.show_status(
+                        current_exercise.value,
+                        analysis.get('rep_count', 0),
+                        analysis.get('phase').value if analysis.get('phase') else 'idle',
+                        int(ts['time_remaining'])
+                    )
+                else:
+                    lcd.show("SEARCHING...", f"Ex:{current_exercise.value[:10]}")
+
             # Draw HUD and stream
             frame = draw_hud(
                 frame, analysis, current_exercise.value,
@@ -358,7 +406,7 @@ def main():
             )
             streamer.send_frame(frame)
 
-            # â”€â”€ SSH keyboard input (non-blocking) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+            # ── SSH keyboard input (non-blocking) ──────────────────────────────
             if select.select([sys.stdin], [], [], 0)[0]:
                 key = sys.stdin.read(1)
 
@@ -369,6 +417,8 @@ def main():
                         person_tracker.lock_person(frame, detections[0]['bbox'])
                         tts.speak(f"Locked! Starting {current_exercise.value} session.", priority=True)
                         biomechanics.reset()
+                        if lcd:
+                            lcd.show_locked("user")
                     elif tracker_status['locked']:
                         tts.speak("Already locked.", priority=True)
                     else:
@@ -378,6 +428,8 @@ def main():
                         person_tracker.unlock()
                         biomechanics.reset()
                         tts.speak("Unlocked.", priority=True)
+                        if lcd:
+                            lcd.show_ready()
                 elif key == 'r':
                     biomechanics.reset()
                     tts.speak("Counter reset.")
@@ -391,10 +443,19 @@ def main():
                     tts.speak("Switching to push up.")
 
     except KeyboardInterrupt:
-        print("\nâš ï¸  Interrupted")
+        print("\n⚠️  Interrupted")
 
     finally:
-        print("\nðŸ§¹ Cleaning up...")
+        print("\n🧹 Cleaning up...")
+
+        if lcd:
+            lcd.show("Goodbye!", "Shutting down...")
+            time.sleep(1)
+            lcd.stop()
+
+        if bt:
+            bt.disconnect()
+
         streamer.stop()
         camera.stop()
         pose_estimator.close()
@@ -402,11 +463,11 @@ def main():
         tts.stop()
 
         stats = coach.get_stats()
-        print(f"\nðŸ“Š Session summary:")
+        print(f"\n📊 Session summary:")
         print(f"   Duration  : {stats['session_minutes']} min")
         print(f"   Feedbacks : {stats['total_feedbacks']}")
         print(f"   Frames    : {frame_count}")
-        print("\nâœ… Done!")
+        print("\n✅ Done!")
 
 
 if __name__ == "__main__":
