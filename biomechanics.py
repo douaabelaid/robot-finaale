@@ -1,5 +1,5 @@
 """
-BIOMECHANICS.PY - Analyse biomécanique des mouvements
+BIOMECHANICS.PY - Analyse biomecanique des mouvements
 Updated to COCO 17 keypoints (YOLOv8-pose)
 Date: 2025
 """
@@ -24,7 +24,7 @@ class MovementPhase(Enum):
     TOP        = "top"
 
 
-# ── COCO 17 Keypoint IDs ──────────────────────────────────────────────────────
+# â”€â”€ COCO 17 Keypoint IDs â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 NOSE           = 0
 LEFT_EYE       = 1;  RIGHT_EYE      = 2
 LEFT_EAR       = 3;  RIGHT_EAR      = 4
@@ -38,7 +38,7 @@ LEFT_ANKLE     = 15; RIGHT_ANKLE    = 16
 
 class BiomechanicsAnalyzer:
     """
-    Analyse les angles et détecte les erreurs de posture
+    Analyse les angles et detecte les erreurs de posture
     Utilise les 17 keypoints COCO de YOLOv8-pose
     """
 
@@ -57,18 +57,11 @@ class BiomechanicsAnalyzer:
             'left_elbow':  [],
             'right_elbow': []
         }
+
         self.history_size = 5
-        print("✅ BiomechanicsAnalyzer initialisé (COCO 17 keypoints)")
+        print("BiomechanicsAnalyzer initialized (COCO 17 keypoints)")
 
-    # ── Maths ─────────────────────────────────────────────────────────────────
-
-    def calculate_angle(
-        self,
-        point1: Tuple[float, float],
-        point2: Tuple[float, float],
-        point3: Tuple[float, float]
-    ) -> float:
-        """Calcule l'angle formé par 3 points en degrés"""
+    def calculate_angle(self, point1, point2, point3) -> float:
         v1 = np.array([point1[0] - point2[0], point1[1] - point2[1]])
         v2 = np.array([point3[0] - point2[0], point3[1] - point2[1]])
 
@@ -83,7 +76,6 @@ class BiomechanicsAnalyzer:
         return float(np.degrees(np.arccos(cos_a)))
 
     def smooth_angle(self, angle: float, joint_name: str) -> float:
-        """Lisse l'angle avec moyenne mobile"""
         if joint_name not in self.angle_history:
             return angle
         self.angle_history[joint_name].append(angle)
@@ -91,35 +83,22 @@ class BiomechanicsAnalyzer:
             self.angle_history[joint_name].pop(0)
         return float(np.mean(self.angle_history[joint_name]))
 
-    def get_landmark_coords(
-        self,
-        landmarks: List[Dict],
-        landmark_id: int
-    ) -> Tuple[float, float]:
-        """Extrait (x, y) normalisées d'un landmark"""
+    def get_landmark_coords(self, landmarks: List[Dict], landmark_id: int) -> Tuple[float, float]:
         if landmark_id >= len(landmarks):
             return (0.0, 0.0)
         lm = landmarks[landmark_id]
         return (lm['x'], lm['y'])
 
-    def _is_visible(
-        self,
-        landmarks: List[Dict],
-        *ids: int,
-        threshold: float = 0.3
-    ) -> bool:
-        """Vérifie que tous les landmarks sont suffisamment visibles"""
+    def _is_visible(self, landmarks: List[Dict], *ids: int, threshold: float = 0.3) -> bool:
         return all(
             i < len(landmarks) and
             landmarks[i].get('visibility', 1.0) >= threshold
             for i in ids
         )
 
-    # ── Squat ─────────────────────────────────────────────────────────────────
+    # â”€â”€ Squat â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def analyze_squat(self, landmarks: List[Dict]) -> Dict:
-        """Analyse le squat avec COCO 17 keypoints"""
-
         l_hip      = self.get_landmark_coords(landmarks, LEFT_HIP)
         r_hip      = self.get_landmark_coords(landmarks, RIGHT_HIP)
         l_knee     = self.get_landmark_coords(landmarks, LEFT_KNEE)
@@ -129,37 +108,24 @@ class BiomechanicsAnalyzer:
         l_shoulder = self.get_landmark_coords(landmarks, LEFT_SHOULDER)
         r_shoulder = self.get_landmark_coords(landmarks, RIGHT_SHOULDER)
 
-        # Angles genoux : hanche → genou → cheville
-        l_knee_angle = self.smooth_angle(
-            self.calculate_angle(l_hip, l_knee, l_ankle), 'left_knee')
-        r_knee_angle = self.smooth_angle(
-            self.calculate_angle(r_hip, r_knee, r_ankle), 'right_knee')
-
-        # Angles hanches : épaule → hanche → genou
-        l_hip_angle = self.smooth_angle(
-            self.calculate_angle(l_shoulder, l_hip, l_knee), 'left_hip')
-        r_hip_angle = self.smooth_angle(
-            self.calculate_angle(r_shoulder, r_hip, r_knee), 'right_hip')
+        l_knee_angle = self.smooth_angle(self.calculate_angle(l_hip, l_knee, l_ankle), 'left_knee')
+        r_knee_angle = self.smooth_angle(self.calculate_angle(r_hip, r_knee, r_ankle), 'right_knee')
+        l_hip_angle  = self.smooth_angle(self.calculate_angle(l_shoulder, l_hip, l_knee), 'left_hip')
+        r_hip_angle  = self.smooth_angle(self.calculate_angle(r_shoulder, r_hip, r_knee), 'right_hip')
 
         avg_knee = (l_knee_angle + r_knee_angle) / 2
         avg_hip  = (l_hip_angle  + r_hip_angle)  / 2
 
-        # Phase et reps
         phase = self._determine_squat_phase(avg_knee, avg_hip)
 
-        if (self.previous_phase == MovementPhase.BOTTOM and
-                phase == MovementPhase.ASCENDING):
+        if (self.previous_phase == MovementPhase.BOTTOM and phase == MovementPhase.ASCENDING):
             self.rep_count += 1
-            print(f"🔢 Répétition {self.rep_count} comptée !")
+            print(f"Rep {self.rep_count} counted!")
 
         self.previous_phase = phase
         self.current_phase  = phase
 
-        errors = self._detect_squat_errors(
-            l_knee_angle, r_knee_angle,
-            l_hip_angle,  r_hip_angle,
-            avg_knee, landmarks
-        )
+        errors = self._detect_squat_errors(l_knee_angle, r_knee_angle, l_hip_angle, r_hip_angle, avg_knee, landmarks)
 
         return {
             'angles': {
@@ -175,11 +141,7 @@ class BiomechanicsAnalyzer:
             'rep_count': self.rep_count
         }
 
-    def _determine_squat_phase(
-        self,
-        knee_angle: float,
-        hip_angle: float
-    ) -> MovementPhase:
+    def _determine_squat_phase(self, knee_angle: float, hip_angle: float) -> MovementPhase:
         config = self.config.get('squat', {})
         min_k  = config.get('min_knee_angle', 85)
         max_k  = config.get('max_knee_angle', 160)
@@ -193,31 +155,18 @@ class BiomechanicsAnalyzer:
         else:
             return MovementPhase.ASCENDING
 
-    def _detect_squat_errors(
-        self,
-        left_knee: float, right_knee: float,
-        left_hip: float,  right_hip: float,
-        avg_knee: float,
-        landmarks: List[Dict]
-    ) -> List[str]:
+    def _detect_squat_errors(self, left_knee, right_knee, left_hip, right_hip, avg_knee, landmarks) -> List[str]:
         errors = []
         config = self.config.get('squat', {})
         min_k  = config.get('min_knee_angle', 85)
 
-        # 1. Profondeur insuffisante
-        if (self.current_phase == MovementPhase.BOTTOM and
-                avg_knee > min_k + 20):
+        if (self.current_phase == MovementPhase.BOTTOM and avg_knee > min_k + 20):
             errors.append("depth_insufficient")
 
-        # 2. Asymétrie
         if abs(left_knee - right_knee) > 15:
             errors.append("asymmetry")
 
-        # 3. Valgus genoux vers l'intérieur
-        if self._is_visible(
-                landmarks,
-                LEFT_KNEE, RIGHT_KNEE,
-                LEFT_ANKLE, RIGHT_ANKLE):
+        if self._is_visible(landmarks, LEFT_KNEE, RIGHT_KNEE, LEFT_ANKLE, RIGHT_ANKLE):
             l_kp = self.get_landmark_coords(landmarks, LEFT_KNEE)
             r_kp = self.get_landmark_coords(landmarks, RIGHT_KNEE)
             l_ap = self.get_landmark_coords(landmarks, LEFT_ANKLE)
@@ -231,11 +180,9 @@ class BiomechanicsAnalyzer:
 
         return errors
 
-    # ── Pushup ────────────────────────────────────────────────────────────────
+    # â”€â”€ Pushup â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def analyze_pushup(self, landmarks: List[Dict]) -> Dict:
-        """Analyse les pompes avec COCO 17 keypoints"""
-
         l_shoulder = self.get_landmark_coords(landmarks, LEFT_SHOULDER)
         r_shoulder = self.get_landmark_coords(landmarks, RIGHT_SHOULDER)
         l_elbow    = self.get_landmark_coords(landmarks, LEFT_ELBOW)
@@ -244,15 +191,11 @@ class BiomechanicsAnalyzer:
         r_wrist    = self.get_landmark_coords(landmarks, RIGHT_WRIST)
         l_hip      = self.get_landmark_coords(landmarks, LEFT_HIP)
 
-        l_elbow_angle = self.smooth_angle(
-            self.calculate_angle(l_shoulder, l_elbow, l_wrist), 'left_elbow')
-        r_elbow_angle = self.smooth_angle(
-            self.calculate_angle(r_shoulder, r_elbow, r_wrist), 'right_elbow')
+        l_elbow_angle = self.smooth_angle(self.calculate_angle(l_shoulder, l_elbow, l_wrist), 'left_elbow')
+        r_elbow_angle = self.smooth_angle(self.calculate_angle(r_shoulder, r_elbow, r_wrist), 'right_elbow')
         avg_elbow = (l_elbow_angle + r_elbow_angle) / 2
 
-        back_angle = self.calculate_angle(
-            l_shoulder, l_hip,
-            (l_hip[0], l_hip[1] + 0.1))
+        back_angle = self.calculate_angle(l_shoulder, l_hip, (l_hip[0], l_hip[1] + 0.1))
 
         config = self.config.get('pushup', {})
         min_e  = config.get('min_elbow_angle', 70)
@@ -267,10 +210,9 @@ class BiomechanicsAnalyzer:
         else:
             phase = MovementPhase.ASCENDING
 
-        if (self.previous_phase == MovementPhase.BOTTOM and
-                phase == MovementPhase.ASCENDING):
+        if (self.previous_phase == MovementPhase.BOTTOM and phase == MovementPhase.ASCENDING):
             self.rep_count += 1
-            print(f"🔢 Pompe {self.rep_count} comptée !")
+            print(f"Push-up {self.rep_count} counted!")
 
         self.previous_phase = phase
         self.current_phase  = phase
@@ -293,33 +235,25 @@ class BiomechanicsAnalyzer:
             'rep_count': self.rep_count
         }
 
-    # ── Utils ─────────────────────────────────────────────────────────────────
+    # â”€â”€ Utils â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def set_exercise(self, exercise: ExerciseType):
-        """Change l'exercice et réinitialise"""
         self.current_exercise = exercise
         self.reset()
-        print(f"🏋️ Exercice: {exercise.value}")
+        print(f"Exercise: {exercise.value}")
 
     def analyze(self, landmarks: List[Dict]) -> Dict:
-        """Dispatch vers le bon analyseur"""
         if self.current_exercise == ExerciseType.SQUAT:
             return self.analyze_squat(landmarks)
         elif self.current_exercise == ExerciseType.PUSHUP:
             return self.analyze_pushup(landmarks)
         else:
-            return {
-                'angles':    {},
-                'phase':     MovementPhase.IDLE,
-                'errors':    [],
-                'rep_count': 0
-            }
+            return {'angles': {}, 'phase': MovementPhase.IDLE, 'errors': [], 'rep_count': 0}
 
     def reset(self):
-        """Réinitialise le compteur de répétitions"""
         self.rep_count      = 0
         self.current_phase  = MovementPhase.IDLE
         self.previous_phase = MovementPhase.IDLE
         for key in self.angle_history:
             self.angle_history[key] = []
-        print("🔄 Compteur réinitialisé")
+        print("Counter reset")

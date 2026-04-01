@@ -12,16 +12,16 @@ import time
 from typing import Dict, List, Optional
 
 
-# ── Ollama config ─────────────────────────────────────────────────────────────
+# â”€â”€ Ollama config â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 OLLAMA_URL   = "http://localhost:11434/api/generate"
-OLLAMA_MODEL = "phi3:mini"
+OLLAMA_MODEL = "tinyllama"
 
-# ── Timing ────────────────────────────────────────────────────────────────────
-ERROR_COOLDOWN_SEC     = 60        # ✅ 1 minute avant de répéter la même erreur
-ENCOURAGEMENT_INTERVAL = 300       # ✅ encouragement toutes les 5 minutes
-OLLAMA_TIMEOUT_SEC     = 8
+# â”€â”€ Timing â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+ERROR_COOLDOWN_SEC     = 60        # âœ… 1 minute avant de rÃ©pÃ©ter la mÃªme erreur
+ENCOURAGEMENT_INTERVAL = 300       # âœ… encouragement toutes les 5 minutes
+OLLAMA_TIMEOUT_SEC     = 25
 
-# ── Fallback messages (if Ollama offline) ─────────────────────────────────────
+# â”€â”€ Fallback messages (if Ollama offline) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 FALLBACK_ERRORS = {
     "depth_insufficient": "Go deeper! Thighs parallel to floor.",
     "asymmetry":          "Both sides uneven. Focus on balance.",
@@ -48,6 +48,10 @@ class CoachingEngine:
         self.tts    = tts_engine
         self.config = config or {}
 
+        # Read intervals from config (fallback to module-level constants)
+        self._error_cooldown         = self.config.get('error_cooldown_sec',         ERROR_COOLDOWN_SEC)
+        self._encouragement_interval = self.config.get('encouragement_interval_sec', ENCOURAGEMENT_INTERVAL)
+
         # Cooldown tracking per error
         self._last_error_time: Dict[str, float] = {}
 
@@ -69,15 +73,15 @@ class CoachingEngine:
         self._debug_counter = 0
 
         status = (
-            "✅ Ollama + Phi3 connecté"
+            "âœ… Ollama + Phi3 connectÃ©"
             if self._ollama_available
-            else "⚠️  Ollama offline — fallback messages actifs"
+            else "âš ï¸  Ollama offline â€” fallback messages actifs"
         )
-        print(f"🧠 CoachingEngine initialisé | {status}")
-        print(f"   ⏱️  Error cooldown    : {ERROR_COOLDOWN_SEC}s (1 min)")
-        print(f"   ⏱️  Encouragement     : {ENCOURAGEMENT_INTERVAL}s (5 min)")
+        print(f"ðŸ§  CoachingEngine initialisÃ© | {status}")
+        print(f"   â±ï¸  Error cooldown    : {self._error_cooldown}s")
+        print(f"   â±ï¸  Encouragement     : {self._encouragement_interval}s")
 
-    # ── Ollama ────────────────────────────────────────────────────────────────
+    # â”€â”€ Ollama â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def _check_ollama(self) -> bool:
         """Ping Ollama to check availability"""
@@ -99,7 +103,7 @@ class CoachingEngine:
                 "stream": False,
                 "options": {
                     "temperature": 0.7,
-                    "num_predict": 30   # ✅ reduced from 40 to 30
+                    "num_predict": 30   # âœ… reduced from 40 to 30
                 }
             }
             r = requests.post(
@@ -110,18 +114,18 @@ class CoachingEngine:
             if r.status_code == 200:
                 return r.json().get("response", "").strip()
         except Exception as e:
-            print(f"⚠️  Phi3 error: {e}")
+            print(f"âš ï¸  Phi3 error: {e}")
         return None
 
     def _truncate(self, text: str, max_words: int = 12) -> str:
         """
-        ✅ Truncate AI response to first sentence, max N words.
+        âœ… Truncate AI response to first sentence, max N words.
         Also strips common Phi3 intro phrases like 'As a coach, I...'
         """
         if not text:
             return text
 
-        # ✅ Remove common Phi3 intro patterns before the real advice
+        # âœ… Remove common Phi3 intro patterns before the real advice
         intro_patterns = [
             "as a fitness coach,",
             "as a coach,",
@@ -140,7 +144,7 @@ class CoachingEngine:
                 text = text[len(pattern):].strip()
                 text_lower = text.lower()
 
-        # ✅ If response contains a colon (e.g. "Coach: Align your knees")
+        # âœ… If response contains a colon (e.g. "Coach: Align your knees")
         # take only what's after the colon
         if ':' in text:
             after_colon = text.split(':', 1)[1].strip()
@@ -148,7 +152,7 @@ class CoachingEngine:
                 text = after_colon
 
         # Take first sentence only
-        for sep in ['.', '!', '?', '\n', ' - ', '—']:
+        for sep in ['.', '!', '?', '\n', ' - ', 'â€”']:
             if sep in text:
                 text = text.split(sep)[0].strip()
                 break
@@ -168,7 +172,7 @@ class CoachingEngine:
     ) -> str:
         """Build coaching prompt for Phi3"""
         angle_summary = ", ".join(
-            f"{k.replace('_', ' ')}: {v:.0f}°"
+            f"{k.replace('_', ' ')}: {v:.0f}Â°"
             for k, v in angles.items()
             if isinstance(v, (int, float))
         )
@@ -201,13 +205,13 @@ class CoachingEngine:
             f"No intro."
         )
 
-    # ── Feedback logic ────────────────────────────────────────────────────────
+    # â”€â”€ Feedback logic â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def _can_speak_error(self, error: str) -> bool:
         """Check cooldown for this error"""
         now  = time.time()
         last = self._last_error_time.get(error, 0)
-        return (now - last) >= ERROR_COOLDOWN_SEC
+        return (now - last) >= self._error_cooldown
 
     def _is_busy(self) -> bool:
         """Returns True if pending Ollama call OR TTS is actively speaking"""
@@ -222,10 +226,10 @@ class CoachingEngine:
             if self._ollama_available:
                 response = self._ask_phi3(prompt)
 
-            # ✅ Truncate to first sentence + max 12 words
+            # âœ… Truncate to first sentence + max 12 words
             message = self._truncate(response, max_words=12) if response else fallback
 
-            print(f"🔊 Speaking: {message}")
+            print(f"ðŸ”Š Speaking: {message}")
             self.tts.speak(message)
             self._total_feedbacks += 1
             self._pending = False
@@ -233,7 +237,7 @@ class CoachingEngine:
         t = threading.Thread(target=_worker, daemon=True)
         t.start()
 
-    # ── Public API ────────────────────────────────────────────────────────────
+    # â”€â”€ Public API â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def process(
         self,
@@ -243,7 +247,7 @@ class CoachingEngine:
         rep_count: int
     ):
         """
-        Main method — call every frame from main loop
+        Main method â€” call every frame from main loop
         """
         now        = time.time()
         time_since = now - self._last_encouragement
@@ -252,16 +256,16 @@ class CoachingEngine:
         self._debug_counter += 1
         if self._debug_counter % 90 == 0:
             print(f"[COACH] errors={errors} | busy={self._is_busy()} | "
-                  f"encourage_in={max(0, ENCOURAGEMENT_INTERVAL - time_since):.0f}s")
+                  f"encourage_in={max(0, self._encouragement_interval - time_since):.0f}s")
 
-        # ── Error feedback ────────────────────────────────────────────────
+        # â”€â”€ Error feedback â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         if errors and not self._is_busy():
             for error in errors:
                 time_since_error = now - self._last_error_time.get(error, 0)
                 can_speak = self._can_speak_error(error)
                 if self._debug_counter % 90 == 0:
-                    print(f"   → error='{error}' | "
-                          f"cooldown_remaining={max(0, ERROR_COOLDOWN_SEC - time_since_error):.0f}s | "
+                    print(f"   â†’ error='{error}' | "
+                          f"cooldown_remaining={max(0, self._error_cooldown - time_since_error):.0f}s | "
                           f"can_speak={can_speak}")
                 if can_speak:
                     self._last_error_time[error] = now
@@ -270,13 +274,13 @@ class CoachingEngine:
                         error,
                         f"Watch your {error.replace('_', ' ')}!"
                     )
-                    print(f"⚠️  Error detected: {error} → fetching feedback...")
+                    print(f"âš ï¸  Error detected: {error} â†’ fetching feedback...")
                     self._get_feedback_async(prompt, fallback)
                     break
 
-        # ── Encouragement every 60s ───────────────────────────────────────
+        # â”€â”€ Encouragement every 60s â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         elif not errors and not self._is_busy():
-            if time_since >= ENCOURAGEMENT_INTERVAL:
+            if time_since >= self._encouragement_interval:
                 self._last_encouragement = now
                 elapsed_min = (now - self._session_start) / 60
                 prompt   = self._build_encouragement_prompt(
@@ -285,7 +289,7 @@ class CoachingEngine:
                     self._encouragement_idx % len(FALLBACK_ENCOURAGEMENT)
                 ]
                 self._encouragement_idx += 1
-                print(f"💬 Encouragement triggered → fetching...")
+                print(f"ðŸ’¬ Encouragement triggered â†’ fetching...")
                 self._get_feedback_async(prompt, fallback)
 
     def speak_immediate(self, text: str):
@@ -294,7 +298,7 @@ class CoachingEngine:
 
     def announce_rep(self, rep_count: int, exercise: str):
         """
-        ✅ Announce rep milestones only if TTS is free.
+        âœ… Announce rep milestones only if TTS is free.
         Prevents rep announcements from blocking feedback.
         """
         milestones = [5, 10, 15, 20, 25, 30]
@@ -317,17 +321,17 @@ class CoachingEngine:
         }
 
     def close(self):
-        print("🛑 CoachingEngine fermé")
+        print("ðŸ›‘ CoachingEngine fermÃ©")
         stats = self.get_stats()
-        print(f"   Feedbacks donnés : {stats['total_feedbacks']}")
-        print(f"   Durée session    : {stats['session_minutes']} min")
+        print(f"   Feedbacks donnÃ©s : {stats['total_feedbacks']}")
+        print(f"   DurÃ©e session    : {stats['session_minutes']} min")
 
 
-# ── Test ──────────────────────────────────────────────────────────────────────
+# â”€â”€ Test â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 if __name__ == "__main__":
     from tts_engine import TTSEngine
 
-    print("🧪 Test CoachingEngine")
+    print("ðŸ§ª Test CoachingEngine")
 
     tts   = TTSEngine()
     coach = CoachingEngine(tts)
@@ -351,4 +355,4 @@ if __name__ == "__main__":
 
     coach.close()
     tts.stop()
-    print("✅ Test terminé")
+    print("âœ… Test terminÃ©")
