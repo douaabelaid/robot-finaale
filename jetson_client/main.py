@@ -39,6 +39,11 @@ try:
 except ImportError:
     _BT_AVAILABLE = False
 
+try:
+    from web_interface import WebInterface, AppState
+    _WEB_AVAILABLE = True
+except ImportError:
+    _WEB_AVAILABLE = False
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 # Config path: try script-relative first, then CWD fallback
@@ -276,9 +281,22 @@ def main():
     print()
 
     config = load_config(CONFIG_PATH)
-
+    # ── AppState & Web Interface ──────────────────────────────────────────────
+    app_state = AppState() if _WEB_AVAILABLE else None
+    web_ui    = None
+    web_url   = None
+    web_cfg   = config.get('web', {})
+    if _WEB_AVAILABLE and web_cfg.get('enabled', True):
+        coaching_cfg  = config.get('coaching', {})
+        pc_server_url = coaching_cfg.get('server_url', 'http://127.0.0.1:5000')
+        web_ui = WebInterface(
+            app_state     = app_state,
+            pc_server_url = pc_server_url,
+        )
+    else:
+        print("ℹ️  Web interface not loaded (web_interface.py not found or disabled in config)")
     # ── Shared web state ───────────────────────────────────────────────────────
-    app_state = AppState()
+    app_state = AppState() if _WEB_AVAILABLE else None
 
     # ── LCD Display ────────────────────────────────────────────────────────────
     lcd = None
