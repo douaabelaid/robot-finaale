@@ -1,34 +1,66 @@
-server:
-  pc_url: 192.168.1.14
-  port: 5000
-  timeout_sec: 8
+# FITNESS COACH - Configuration (Jetson Nano 4GB + OAK-D Lite IMX378)
+# =======================================================================
 
 camera:
-  width: 640
-  height: 480
-  fps: 30
+  width: 320        # Reduced from 640 – 4x fewer pixels for higher FPS on Jetson Nano
+  height: 240       # Reduced from 480
+  fps: 10
   device: 0
+  use_oakd: true    # Use OAK-D Lite via DepthAI
 
 pose:
-  model_path: /home/pfe/yolov8n-pose.pt
-  min_detection_confidence: 0.5
-  min_tracking_confidence: 0.5
+  model_path: "yolov8n-pose.pt"
+  min_detection_confidence: 0.4
+  min_tracking_confidence: 0.4
+  model_complexity: 0
+  imgsz: 224            # Smallest YOLO inference size → max speed on Nano
 
 biomechanics:
   squat:
     min_knee_angle: 85
     max_knee_angle: 160
+    min_hip_angle: 80
+    max_hip_angle: 120
   pushup:
     min_elbow_angle: 70
     max_elbow_angle: 160
 
 coaching:
-  error_cooldown_sec: 60
-  encouragement_interval_sec: 300
-
-tracking:
-  lock_duration: 1800  # 30 minutes
+  error_cooldown_sec: 10
+  encouragement_interval_sec: 60
+  server_url: "http://127.0.0.1:5000"
+  timeout_sec: 8
 
 tts:
-  rate: 160
-  pitch: 40
+  rate: 165
+  volume: 1.0
+  voice: male
+
+session:
+  duration_minutes: 30
+
+# ── SERVER CONFIG (PC <-> Jetson) ──────────────────────────────────────────────
+server:
+  pc_url: "127.0.0.1"       # ← use this when testing on PC
+  # pc_url: "192.168.100.10" # ← uncomment when Jetson connects to PC over LAN
+  port: 5000
+  timeout_sec: 8
+  health_check: true
+
+# ── HARDWARE - LCD DISPLAY (HD44780 via I2C) ──────────────────────────────────
+lcd:
+  enabled: true
+  i2c_address: 0x27  # I2C address of PCF8574 (try 0x3F on some modules)
+  i2c_bus: 1         # I2C bus number (1 for Jetson Nano)
+
+# ── HARDWARE - BLUETOOTH AUDIO ─────────────────────────────────────────────────
+bluetooth:
+  enabled: true
+  device_mac: "auto"         # "auto" for auto-scan, or "XX:XX:XX:XX:XX:XX" for fixed MAC
+  auto_connect: true         # Auto-connect on startup
+  device_name: "Speaker"     # Device name to search for in auto mode (optional)
+
+# ── WEB DASHBOARD ──────────────────────────────────────────────────────────────
+web:
+  enabled: true
+  port: 8080
