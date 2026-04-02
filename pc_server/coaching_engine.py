@@ -1,23 +1,50 @@
 """
 PC SERVER - coaching_engine.py
 Flask + Ollama + Phi3
-Receives requests from Jetson, returns corrections
-Run this on your PC: python coaching_engine.py
-Date: 2025 (Optimized)
+Receives requests from Jetson, returns corrections.
+Run this on your PC: python run_server.py
+Date: 2025 (Optimized + Web Dashboard)
 """
 
-from flask import Flask, request, jsonify
-import requests
+import threading
+import time
 import random
 
-app = Flask(__name__)
+from flask import Flask, request, jsonify
+import requests as _requests
 
-# â”€â”€ Ollama config â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-OLLAMA_URL        = "http://localhost:11434/api/generate"
-OLLAMA_MODEL      = "phi3:mini"
-OLLAMA_TIMEOUT    = 8
+app   = Flask(__name__, template_folder='templates', static_folder='static')
 
-# â”€â”€ Fallback messages (if Ollama offline) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── Shared session state (thread-safe) ───────────────────────────────────────
+state_lock    = threading.Lock()
+session_state = {
+    'rep_count':     0,
+    'exercise':      'squat',
+    'phase':         'idle',
+    'errors':        [],
+    'angles':        {},
+    'fps':           0,
+    'locked':        False,
+    'session_start': time.time(),
+}
+feedback_log = []   # list of {'timestamp', 'type', 'message'}
+
+def _log_feedback(msg_type: str, message: str):
+    with state_lock:
+        feedback_log.append({
+            'timestamp': time.strftime('%H:%M:%S'),
+            'type':      msg_type,
+            'message':   message,
+        })
+        if len(feedback_log) > 100:
+            feedback_log.pop(0)
+
+# ── Ollama config ─────────────────────────────────────────────────────────────
+OLLAMA_URL     = "http://localhost:11434/api/generate"
+OLLAMA_MODEL   = "phi3:mini"
+OLLAMA_TIMEOUT = 8
+
+# ── Fallback messages ─────────────────────────────────────────────────────────
 FALLBACK_ERRORS = {
     "depth_insufficient": "Go deeper! Thighs parallel to floor.",
     "asymmetry":          "Both sides uneven. Focus on balance.",
@@ -33,45 +60,41 @@ FALLBACK_ENCOURAGEMENT = [
     "Perfect! Keep that rhythm going!",
 ]
 
-# â”€â”€ Helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── Helpers ───────────────────────────────────────────────────────────────────
 def ollama_alive() -> bool:
-    """Check if Ollama server is online"""
     try:
-        r = requests.get("http://localhost:11434/api/version", timeout=3)
+        r = _requests.get("http://localhost:11434/api/version", timeout=3)
         return r.status_code == 200
     except:
         return False
 
 def _ask_phi3(prompt: str):
-    """Send prompt to Phi3 via Ollama with safe fallback"""
     if not ollama_alive():
-        print("âš ï¸ Ollama offline, using fallback.")
         return None
     try:
         payload = {
-            "model":  OLLAMA_MODEL,
-            "prompt": prompt,
-            "stream": False,
+            "model":   OLLAMA_MODEL,
+            "prompt":  prompt,
+            "stream":  False,
             "options": {"temperature": 0.7, "num_predict": 30}
         }
-        r = requests.post(OLLAMA_URL, json=payload, timeout=OLLAMA_TIMEOUT)
+        r = _requests.post(OLLAMA_URL, json=payload, timeout=OLLAMA_TIMEOUT)
         r.raise_for_status()
         return r.json().get("response", "").strip()
     except Exception as e:
-        print(f"âš ï¸ Phi3 error: {e}")
+        print(f"⚠️  Phi3 error: {e}")
         return None
 
 def _truncate(text: str, max_words: int = 12) -> str:
-    """Truncate AI response to first sentence, max N words"""
-    text = text or ""
+    text  = text or ""
     words = text.split()
     if not words:
         return "Keep going!"
     return ' '.join(words[:max_words]).strip()
 
-def _build_error_prompt(exercise: str, error: str, angles: dict) -> str:
+def _build_error_prompt(exercise, error, angles):
     angle_summary = ", ".join(
-        f"{k.replace('_', ' ')}: {v:.0f}Â°"
+        f"{k.replace('_', ' ')}: {v:.0f}°"
         for k, v in angles.items()
         if isinstance(v, (int, float))
     )
@@ -81,31 +104,29 @@ def _build_error_prompt(exercise: str, error: str, angles: dict) -> str:
         f"Problem: {error.replace('_', ' ')}. "
         f"Angles: {angle_summary}. "
         f"Give ONE short spoken correction (max 8 words). "
-        f"Direct, energetic, action verb first. "
-        f"No intro. No explanation."
+        f"Direct, energetic, action verb first. No intro. No explanation."
     )
 
-def _build_encouragement_prompt() -> str:
+def _build_encouragement_prompt():
     return (
-        f"You are a high-energy fitness coach. "
-        f"Write ONE short hype sentence (max 6 words). "
-        f"Examples: 'Let's go, stay strong!' 'Powerful reps, keep moving!' "
-        f"No intro."
+        "You are a high-energy fitness coach. "
+        "Write ONE short hype sentence (max 6 words). "
+        "Examples: 'Let's go, stay strong!' 'Powerful reps, keep moving!' "
+        "No intro."
     )
 
-# â”€â”€ Flask Routes â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── Flask Routes ──────────────────────────────────────────────────────────────
 @app.route('/health', methods=['GET'])
 def health():
-    """Jetson pings this to check PC server is alive"""
-    return jsonify({'status': 'ok'})
+    return jsonify({'status': 'ok', 'ollama': ollama_alive()})
 
 @app.route('/correct', methods=['POST'])
 def correct():
-    """Jetson sends error â†’ PC returns correction text"""
-    data     = request.json
-    exercise = data.get('exercise', 'squat')
-    error    = data.get('error', '')
-    angles   = data.get('angles', {})
+    data      = request.json
+    exercise  = data.get('exercise', 'squat')
+    error     = data.get('error', '')
+    angles    = data.get('angles', {})
+    rep_count = data.get('rep_count', 0)
 
     prompt   = _build_error_prompt(exercise, error, angles)
     response = _ask_phi3(prompt)
@@ -113,28 +134,44 @@ def correct():
         error, f"Watch your {error.replace('_', ' ')}!"
     )
 
-    print(f"[CORRECT] {error} â†’ {message}")
+    # Update session state
+    with state_lock:
+        session_state['exercise']  = exercise
+        session_state['errors']    = [error]
+        session_state['angles']    = angles
+        session_state['rep_count'] = rep_count
+    _log_feedback('correction', message)
+
+    print(f"[CORRECT] {error} → {message}")
     return jsonify({'correction': message})
 
 @app.route('/encourage', methods=['POST'])
 def encourage():
-    """Jetson requests encouragement â†’ PC returns hype message"""
+    data      = request.json or {}
+    exercise  = data.get('exercise', 'squat')
+    rep_count = data.get('rep_count', 0)
+
     prompt   = _build_encouragement_prompt()
     response = _ask_phi3(prompt)
     message  = _truncate(response, 8) if response else random.choice(FALLBACK_ENCOURAGEMENT)
 
-    print(f"[ENCOURAGE] â†’ {message}")
+    with state_lock:
+        session_state['exercise']  = exercise
+        session_state['rep_count'] = rep_count
+        session_state['errors']    = []
+    _log_feedback('encouragement', message)
+
+    print(f"[ENCOURAGE] → {message}")
     return jsonify({'correction': message})
 
 @app.route('/evaluate', methods=['POST'])
 def evaluate():
-    """Jetson sends session summary â†’ PC returns evaluation"""
-    data = request.json
+    data     = request.json
     exercise = data.get('exercise', 'squat')
-    reps = data.get('total_reps', 0)
-    errors = data.get('errors', [])
+    reps     = data.get('total_reps', 0)
+    errors   = data.get('errors', [])
     duration = data.get('duration_minutes', 0)
-    
+
     prompt = (
         f"You are a fitness coach. Give a short session evaluation. "
         f"Exercise: {exercise}. Reps: {reps}. "
@@ -142,23 +179,10 @@ def evaluate():
         f"Errors detected: {errors}. "
         f"Write 2 sentences max. Be encouraging."
     )
-    
     response = _ask_phi3(prompt)
-    message = _truncate(response, 20) if response else \
+    message  = _truncate(response, 20) if response else \
         f"Great session! {reps} reps completed. Keep it up!"
-    
-    print(f"[EVALUATE] â†’ {message}")
-    return jsonify({'evaluation': message})
 
-# â”€â”€ Entry point â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-if __name__ == '__main__':
-    print("=" * 50)
-    print("ðŸ§  FITNESS COACH â€” PC Server")
-    print("=" * 50)
-    if not ollama_alive():
-        print("âš ï¸ Ollama offline. All responses will fallback.")
-    print("Make sure Ollama is running: ollama serve")
-    print("Make sure Phi3 is pulled:    ollama pull phi3:mini")
-    print("Listening on port 5000...")
-    print("=" * 50)
-    app.run(host='0.0.0.0', port=5000, debug=False, threaded=True)
+    _log_feedback('evaluation', message)
+    print(f"[EVALUATE] → {message}")
+    return jsonify({'evaluation': message})
