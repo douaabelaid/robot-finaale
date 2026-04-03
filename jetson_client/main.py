@@ -239,8 +239,8 @@ def main():
     print("   Local AI coaching with facebook/opt-125m")
     print("=" * 60)
 
-    # Load config
-    config_path = os.path.join(_HERE, 'config', 'config.yaml')
+    # ✅ Fixed config path - directly in jetson_client/
+    config_path = os.path.join(_HERE, 'config.yaml')
     cfg = load_config(config_path)
 
     # Initialize components
@@ -317,7 +317,7 @@ def main():
 
             frame_count += 1
 
-            # ── FPS calculation ─────────────────────────────────────────────��──
+            # ── FPS calculation ────────────────────────────────────────────────
             fps_count += 1
             if fps_count % 30 == 0:
                 current_fps = 30 / (time.time() - fps_start)
@@ -370,7 +370,7 @@ def main():
                     'locked': locked,
                     'session_secs': int(time.time() - bio._session_start),
                     'total_feedbacks': coaching_stats.get('total_feedbacks', 0),
-                    'ai_ready': coaching_stats.get('ollama_used', False)  # ✅ Local AI status
+                    'ai_ready': coaching_stats.get('local_ai_used', False)  # ✅ Local AI status
                 })
 
             # ── Handle web commands ────────────────────────────────────────────
