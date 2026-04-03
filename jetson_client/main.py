@@ -1,7 +1,7 @@
 """
-MAIN.PY - FITNESS COACH V2 - Jetson Client
-Streams video to PC via MJPEG + sends coaching requests via HTTP
-Includes LCD display + Bluetooth audio + Web dashboard + systemd autostart support
+MAIN.PY - FITNESS COACH V2 - Jetson Client (STANDALONE)
+All processing happens locally on Jetson - no PC server required
+Includes LCD display + Bluetooth audio + Web dashboard + local AI coaching
 Date: 2025
 """
 
@@ -13,56 +13,6 @@ import sys
 import socket
 import threading
 import struct
-
-# ── COCO-17 part names (indices 0-16) ─────────────────────────────────────────
-_COCO_PARTS = [
-    'nose', 'left_eye', 'right_eye', 'left_ear', 'right_ear',
-    'left_shoulder', 'right_shoulder', 'left_elbow', 'right_elbow',
-    'left_wrist', 'right_wrist', 'left_hip', 'right_hip',
-    'left_knee', 'right_knee', 'left_ankle', 'right_ankle',
-]
-
-def _check_full_body(keypoints, conf_threshold: float = 0.3):
-    """
-    Returns (is_full_body, missing_parts, guidance_message).
-    keypoints: list of 17 dicts {'x': float, 'y': float, 'visibility': float}
-    """
-    if not keypoints or len(keypoints) < 17:
-        return False, ['body'], "Step into frame so I can see your full body"
-
-    missing = []
-    for i, kp in enumerate(keypoints):
-        vis = kp.get('visibility', 0.0) if isinstance(kp, dict) else 0.0
-        x   = kp.get('x', 0.0)         if isinstance(kp, dict) else 0.0
-        y   = kp.get('y', 0.0)         if isinstance(kp, dict) else 0.0
-        if vis < conf_threshold or x <= 0 or y <= 0:
-            missing.append(_COCO_PARTS[i])
-
-    if not missing:
-        return True, [], ''
-
-    # Derive guidance from which parts are missing
-    upper = {'nose', 'left_eye', 'right_eye', 'left_ear', 'right_ear',
-             'left_shoulder', 'right_shoulder'}
-    lower = {'left_ankle', 'right_ankle', 'left_knee', 'right_knee'}
-    left  = {'left_wrist', 'left_ankle', 'left_knee', 'left_shoulder', 'left_elbow', 'left_hip'}
-    right = {'right_wrist', 'right_ankle', 'right_knee', 'right_shoulder', 'right_elbow', 'right_hip'}
-
-    missing_set = set(missing)
-    if missing_set & upper:
-        guidance = "Step back – I can't see your head and shoulders"
-    elif missing_set & lower:
-        guidance = "Step back – show your full legs"
-    elif missing_set <= left:
-        guidance = "Move right a little"
-    elif missing_set <= right:
-        guidance = "Move left a little"
-    elif len(missing) > 4:
-        guidance = "Step back and centre yourself in the frame"
-    else:
-        guidance = "Please show your full body"
-
-    return False, missing, guidance
 
 # ── Path setup (works whether launched from jetson_client/ or repo root) ──────
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -79,10 +29,10 @@ except ImportError:
 from camera_capture  import CameraCapture
 from pose_estimator  import PoseEstimator
 from biomechanics    import BiomechanicsAnalyzer, ExerciseType
-from coaching_client import CoachingClient
+from coaching_engine import CoachingEngine  # ✅ LOCAL coaching engine
 from tts_engine      import TTSEngine
-from person_tracker  import PersonTracker
 
+# ── Optional LCD & servo ────────────────────────────────────────────────────────
 try:
     from lcd_display import LCDDisplay
     _LCD_AVAILABLE = True
@@ -90,25 +40,19 @@ except ImportError:
     _LCD_AVAILABLE = False
 
 try:
-    from bluetooth_audio import BluetoothAudio
-    _BT_AVAILABLE = True
+    from servo_controller import ServoController
+    _SERVO_AVAILABLE = True
 except ImportError:
-    _BT_AVAILABLE = False
+    _SERVO_AVAILABLE = False
 
-
-# ── Constants ──────────────────────────────────────────────────────────────────
-CONFIG_PATH      = os.path.join(os.path.dirname(_HERE), "config", "config.yaml")
-SESSION_DURATION = 30 * 60
-
-# Colors BGR
+# ── Constants ─────────────────────────────────────────────────────────────────
 COLOR_GREEN  = (0, 255, 0)
 COLOR_RED    = (0, 0, 255)
+COLOR_CYAN   = (0, 255, 255)
 COLOR_ORANGE = (0, 165, 255)
-COLOR_CYAN   = (255, 255, 0)
-COLOR_WHITE  = (255, 255, 255)
 COLOR_YELLOW = (0, 255, 255)
+COLOR_WHITE  = (255, 255, 255)
 COLOR_DARK   = (30, 30, 30)
-COLOR_PURPLE = (255, 0, 255)
 
 # Streaming config (Jetson → PC for pc_viewer.py)
 PC_IP          = "192.168.1.14"
@@ -195,7 +139,7 @@ class VideoStreamer:
                 pass
 
 
-# ── Config loader ─────────────────────────────────────────────────��────────────
+# ── Config loader ─────────────────────────────────────────────────────────────
 def load_config(path: str) -> dict:
     try:
         with open(path, 'r') as f:
@@ -249,190 +193,188 @@ def draw_overlay(frame, exercise: str, phase: str, rep_count: int,
 
 
 # ── Handle web-UI commands ─────────────────────────────────────────────────────
-def handle_web_commands(app_state, coach, bio, tracker,
-                        current_exercise_ref: list):
-    """Drain commands queued by the web dashboard. Call once per frame."""
-    while True:
-        cmd = app_state.pop_command()
-        if cmd is None:
-            break
-        action = cmd.get('cmd', '')
-        if action == 'lock':
-            tracker.force_lock()
-        elif action == 'unlock':
+def handle_web_commands(app_state, coach, bio, tracker, current_exercise_ref: list):
+    """Process web interface commands."""
+    if not app_state or not app_state.command_queue:
+        return
+
+    try:
+        cmd_data = app_state.command_queue.get_nowait()
+        cmd = cmd_data.get('cmd', '')
+        
+        print(f"🌐 Web command: {cmd}")
+        
+        if cmd == 'lock':
+            tracker.lock_person()
+            coach.speak_immediate("Person locked! Let's begin your workout!")
+            
+        elif cmd == 'unlock':
             tracker.unlock()
-        elif action == 'reset_reps':
-            bio.reset_reps()
-        elif action == 'set_exercise':
-            ex = cmd.get('exercise', 'squat')
-            current_exercise_ref[0] = (
-                ExerciseType.SQUAT   if ex == 'squat'  else
-                ExerciseType.PUSHUP  if ex == 'pushup' else
-                current_exercise_ref[0]
-            )
-            bio.set_exercise(current_exercise_ref[0])
+            coach.speak_immediate("Person unlocked. Wave to get detected again!")
+            
+        elif cmd == 'reset':
+            bio.reset_session()
+            tracker.unlock()
+            coach.speak_immediate("Session reset! Ready for a new workout!")
+            
+        elif cmd == 'set_exercise':
+            exercise_name = cmd_data.get('exercise', 'squat')
+            try:
+                new_exercise = ExerciseType[exercise_name.upper()]
+                current_exercise_ref[0] = new_exercise
+                bio.reset_session()
+                coach.speak_immediate(f"Exercise changed to {exercise_name}!")
+                print(f"✅ Exercise set to: {exercise_name}")
+            except KeyError:
+                print(f"⚠️  Unknown exercise: {exercise_name}")
+                
+    except:
+        pass  # Queue empty
 
 
-# ── Main ──────────────────────────────────────────────────────────────────────
+# ── Main function ──────────────────────────────────────────────────────────────
 def main():
     print("=" * 60)
-    print("🏋️  FITNESS COACH V2 – Jetson Client")
+    print("🏋️  FITNESS COACH V2 - JETSON STANDALONE")
+    print("   Local AI coaching with facebook/opt-125m")
     print("=" * 60)
-    print("Controls (SSH keyboard):")
-    print("  q / ESC → Quit")
-    print("  SPACE   → Lock onto person")
-    print("  u       → Unlock")
-    print("  r       → Reset reps")
-    print("  1       → Squat")
-    print("  2       → Push-up")
-    print()
 
-    config = load_config(CONFIG_PATH)
+    # Load config
+    config_path = os.path.join(_HERE, 'config', 'config.yaml')
+    cfg = load_config(config_path)
 
-    # ── AppState & Web interface ───────────────────────────────────────────────
-    app_state = AppState() if _WEB_AVAILABLE else None
-    web       = None
-    web_url   = None
-    web_cfg   = config.get('web', {})
+    # Initialize components
+    camera = CameraCapture(cfg.get('camera', {}))
+    pose = PoseEstimator(cfg.get('pose', {}))
+    bio = BiomechanicsAnalyzer()
+    
+    # ✅ Local TTS
+    tts = TTSEngine(cfg.get('tts', {}))
+    
+    # ✅ Local AI Coaching Engine (no PC server!)
+    coach = CoachingEngine(tts, cfg.get('coaching', {}))
+    
+    # Initialize tracker
+    from person_tracker import PersonTracker
+    tracker = PersonTracker()
 
-    if _WEB_AVAILABLE and web_cfg.get('enabled', True):
-        _srv        = config.get('server', {})
-        pc_srv_url  = f"http://{_srv.get('pc_url','127.0.0.1')}:{_srv.get('port',5000)}"
-        web         = WebInterface(app_state, port=web_cfg.get('port', 8080))
-        web_url     = web.start()
-
-    # ── LCD Display ────────────────────────────────────────────────────────────
+    # Optional LCD
     lcd = None
-    if _LCD_AVAILABLE and config.get('lcd', {}).get('enabled', True):
-        lcd_cfg = dict(config.get('lcd', {}))
-        if 'bus' in lcd_cfg and 'i2c_bus' not in lcd_cfg:
-            lcd_cfg['i2c_bus'] = lcd_cfg.pop('bus')
+    if _LCD_AVAILABLE:
         try:
-            lcd = LCDDisplay(lcd_cfg)
-            lcd.show("FitnessCoach V2", "Starting…")
+            lcd = LCDDisplay()
+            print("✅ LCD display ready")
         except Exception as e:
-            print(f"⚠️  LCD init error: {e}")
-            lcd = None
+            print(f"⚠️  LCD init failed: {e}")
 
-    if lcd and web_url:
-        lcd.show("📱 Dashboard", get_local_ip()[:16])
-        time.sleep(3)
-
-    # ── Bluetooth audio ────────────────────────────────────────────────────────
-    bt_audio = None
-    if _BT_AVAILABLE and config.get('bluetooth', {}).get('enabled', True):
-        bt_cfg = config.get('bluetooth', {})
+    # Optional servo
+    servo = None
+    if _SERVO_AVAILABLE:
         try:
-            bt_audio = BluetoothAudio(bt_cfg)
-            bt_audio.connect()
+            servo = ServoController(cfg.get('servo', {}))
+            print("✅ Servo controller ready")
         except Exception as e:
-            print(f"⚠️  Bluetooth init error: {e}")
+            print(f"⚠️  Servo init failed: {e}")
 
-    # ── Camera ────────────────────────────────────────────────────────────────
-    cam_cfg = config.get('camera', {})
-    camera  = CameraCapture(cam_cfg)
-    camera.start()
-
-    # ── Pose / Bio / Coach / TTS ───────────────────────────────────────────────
-    pose_cfg = config.get('pose', {})
-    pose     = PoseEstimator(pose_cfg)
-
-    bio_cfg  = config.get('biomechanics', {})
-    bio      = BiomechanicsAnalyzer(bio_cfg)
-
-    _srv     = config.get('server', {})
-    pc_url   = f"http://{_srv.get('pc_url','127.0.0.1')}:{_srv.get('port',5000)}"
-    coach    = CoachingClient(pc_url)
-
-    tts_cfg  = config.get('tts', {})
-    tts      = TTSEngine(tts_cfg)
-
-    tracker  = PersonTracker()
-
-    # ── TCP video streamer (Jetson → pc_viewer.py) ────────────────────────────
+    # Video streamer for PC viewer (optional)
     streamer = VideoStreamer(PC_IP, STREAM_PORT)
     streamer.start()
 
-    # ── Session setup ─────────────────────────────────────────────────────────
+    # Web interface
+    web = None
+    app_state = None
+    if _WEB_AVAILABLE:
+        try:
+            app_state = AppState()
+            web = WebInterface(app_state, cfg.get('web', {}))
+            web.start()
+            print(f"✅ Web interface: http://{get_local_ip()}:8080")
+        except Exception as e:
+            print(f"⚠️  Web interface failed: {e}")
+
+    # Exercise tracking
     current_exercise_ref = [ExerciseType.SQUAT]
-    bio.set_exercise(ExerciseType.SQUAT)
+    
+    # FPS tracking
+    fps_start = time.time()
+    fps_count = 0
+    current_fps = 0
+    frame_count = 0
 
-    frame_count  = 0
-    fps_counter  = 0
-    fps_timer    = time.time()
-    current_fps  = 0.0
-    session_start = time.time()
-    session_dur  = config.get('session', {}).get('duration_minutes', 30) * 60
+    print("\n🎬 Starting main loop...")
+    print("   Press 'q' to quit")
+    print("   Press 'l' to lock person")
+    print("   Press 'u' to unlock")
+    print("   Press 'r' to reset session")
 
-    tts.speak("Fitness Coach ready. Scan QR code on your phone.", priority=True)
-    if lcd:
-        lcd.show("Scan QR code", "to open dashboard")
-
-    print("\n▶  Running – press q to quit\n")
-
-    # ── Main loop ─────────────────────────────────────────────────────────────
     try:
         while True:
-            # Session timeout
-            if time.time() - session_start >= session_dur:
-                print("⏰ Session duration reached.")
-                break
-
-            ret, frame = camera.read()
-            if not ret or frame is None:
-                time.sleep(0.05)
+            # ── Get frame ──────────────────────────────────────────────────────
+            frame = camera.get_frame()
+            if frame is None:
+                time.sleep(0.01)
                 continue
 
             frame_count += 1
-            fps_counter += 1
-            now = time.time()
-            if now - fps_timer >= 1.0:
-                current_fps = fps_counter / (now - fps_timer)
-                fps_counter = 0
-                fps_timer   = now
 
-            # ── Pose estimation ────────────────────────────────���──────────────
-            keypoints, bbox = pose.estimate(frame)
-            locked = tracker.update(bbox)
+            # ── FPS calculation ─────────────────────────────────────────────��──
+            fps_count += 1
+            if fps_count % 30 == 0:
+                current_fps = 30 / (time.time() - fps_start)
+                fps_start = time.time()
 
-            angles = {}
-            phase  = 'idle'
-            errors = []
+            # ── Pose detection ─────────────────────────────────────────────────
+            keypoints, frame_with_pose = pose.process_frame(frame)
 
-            if locked and keypoints is not None:
-                angles, phase, errors, reps = bio.update(
-                    keypoints, current_exercise_ref[0]
+            # ── Person tracking ────────────────────────────────────────────────
+            locked = tracker.update(keypoints, frame_with_pose)
+
+            # ── Biomechanics analysis ───────────────────────────────────────────
+            if locked and keypoints:
+                exercise = current_exercise_ref[0]
+                phase, errors, angles = bio.analyze_frame(
+                    keypoints, 
+                    exercise, 
+                    frame.shape
                 )
-
-                # Coaching feedback
-                if errors:
-                    msg = coach.request_correction(
-                        exercise=current_exercise_ref[0].value,
-                        error=errors[0],
-                        angles=angles,
-                        rep_count=reps,
-                    )
-                    if msg:
-                        tts.speak(msg)
-                        if app_state:
-                            app_state.log_feedback('correction', msg)
-
-            # ── Update AppState ───────────────────────────────────────────────
-            if app_state:
-                app_state.update(
-                    rep_count = bio.rep_count,
-                    exercise  = current_exercise_ref[0].value,
-                    phase     = phase,
-                    errors    = errors,
-                    angles    = angles,
-                    fps       = current_fps,
-                    locked    = locked,
+                
+                # ✅ Process with LOCAL coaching engine
+                coach.process(
+                    exercise=exercise.value,
+                    errors=errors,
+                    angles=angles,
+                    rep_count=bio.rep_count
                 )
+                
+                # Rep milestone announcements
+                if bio.rep_count > 0:
+                    coach.announce_rep(bio.rep_count, exercise.value)
 
-            # ── Handle commands from web UI ───────────────────────────────────
+            else:
+                phase, errors, angles = "idle", [], {}
+
+            # ── Servo control ──────────────────────────────────────────────────
+            if servo and locked and keypoints:
+                servo.track_person(keypoints, frame.shape)
+
+            # ── Update web app state ────────────────────────────────────────────
             if app_state:
-                handle_web_commands(app_state, coach, bio, tracker,
-                                    current_exercise_ref)
+                coaching_stats = coach.get_stats()
+                app_state.update({
+                    'rep_count': bio.rep_count,
+                    'exercise': current_exercise_ref[0].value,
+                    'phase': phase,
+                    'errors': errors,
+                    'angles': angles,
+                    'fps': current_fps,
+                    'locked': locked,
+                    'session_secs': int(time.time() - bio._session_start),
+                    'total_feedbacks': coaching_stats.get('total_feedbacks', 0),
+                    'ai_ready': coaching_stats.get('ollama_used', False)  # ✅ Local AI status
+                })
+
+            # ── Handle web commands ────────────────────────────────────────────
+            handle_web_commands(app_state, coach, bio, tracker, current_exercise_ref)
 
             # ── Draw overlay ──────────────────────────────────────────────────
             frame = draw_overlay(
@@ -461,56 +403,52 @@ def main():
             # ── LCD periodic update ───────────────────────────────────────────
             if lcd and frame_count % 30 == 0:
                 lcd.show(
-                    f"{current_exercise_ref[0].value.upper()} {bio.rep_count} reps",
-                    f"{current_fps:.0f}fps {'LOCKED' if locked else 'searching'}"
+                    f"REPS: {bio.rep_count}",
+                    f"PHASE: {phase.upper()}",
+                    f"FPS: {current_fps:.0f}",
+                    f"STATUS: {'LOCKED' if locked else 'SEARCHING'}"
                 )
 
-            # ── Keyboard (local display / SSH) ────────────────────────────────
-            key = cv2.waitKey(1) & 0xFF
-            if key in (ord('q'), 27):       # q or ESC
-                break
-            elif key == ord(' '):
-                tracker.force_lock()
-            elif key == ord('u'):
-                tracker.unlock()
-            elif key == ord('r'):
-                bio.reset_reps()
-            elif key == ord('1'):
-                current_exercise_ref[0] = ExerciseType.SQUAT
-                bio.set_exercise(ExerciseType.SQUAT)
-            elif key == ord('2'):
-                current_exercise_ref[0] = ExerciseType.PUSHUP
-                bio.set_exercise(ExerciseType.PUSHUP)
+            # ── Keyboard controls ──────────────────────────────────────────────
+            if camera.should_display():
+                cv2.imshow("FITNESS COACH V2", frame)
+                key = cv2.waitKey(1) & 0xFF
+                
+                if key == ord('q'):
+                    break
+                elif key == ord('l'):
+                    tracker.lock_person()
+                    coach.speak_immediate("Person locked!")
+                elif key == ord('u'):
+                    tracker.unlock()
+                    coach.speak_immediate("Person unlocked!")
+                elif key == ord('r'):
+                    bio.reset_session()
+                    tracker.unlock()
+                    coach.speak_immediate("Session reset!")
 
     except KeyboardInterrupt:
-        print("\n⚠️  Interrupted by user.")
+        print("\n🛑 Interrupted by user")
+
     finally:
-        print("\n🛑 Shutting down…")
-        camera.stop()
+        # Cleanup
+        print("\n🧹 Cleaning up...")
+        coach.announce_session_end()
+        time.sleep(2)  # Let TTS finish
+        
+        camera.release()
         streamer.stop()
-        tts.stop()
+        if web:
+            web.stop()
         if lcd:
-            try:
-                lcd.clear()
-            except Exception:
-                pass
-        if bt_audio:
-            try:
-                bt_audio.disconnect()
-            except Exception:
-                pass
+            lcd.close()
+        if servo:
+            servo.close()
+        coach.close()
+        
         cv2.destroyAllWindows()
+        print("✅ Shutdown complete")
 
-        stats = coach.get_stats() if hasattr(coach, 'get_stats') else {}
-        print(f"\n📊 Session summary:")
-        print(f"   Frames    : {frame_count}")
-        print(f"   Reps      : {bio.rep_count}")
-        if stats:
-            print(f"   Feedbacks : {stats.get('total_feedbacks', '?')}")
-        print("\n✅ Done!")
 
-# Body-guidance TTS throttle: [last_spoken_time]
-_body_guidance_ts = [0.0]
-
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

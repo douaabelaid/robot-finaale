@@ -1,6 +1,7 @@
 """
-web_interface.py — Fitness Coach Web Dashboard
+web_interface.py — Fitness Coach Web Dashboard (STANDALONE)
 Runs on the Jetson Nano; mobile phones connect via QR code on LAN.
+No PC server dependencies - all local!
 
 Architecture:
   Jetson (this file) ←→ Phone browser (Wi-Fi)
@@ -10,6 +11,7 @@ Architecture:
   - /api/status   → JSON snapshot of current state
   - /api/feedback_log → last N coaching messages
   - /api/command  → POST to control session (lock, unlock, reset, set_exercise)
+  - /health       → Local AI model status (not PC server!)
 
 Usage: imported and started from jetson_client/main.py
   pip install flask qrcode[pil] pillow
@@ -32,554 +34,600 @@ except ImportError:
 from flask import Flask, Response, jsonify, render_template_string, request, stream_with_context
 
 
-# ── Helpers ───────────────────────────────────────────────────────────────────
-
-def get_local_ip() -> str:
-    """Best-effort LAN IP detection (used by main.py too)."""
+def get_local_ip():
+    """Get local IP address for QR code generation."""
     try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(('8.8.8.8', 80))
-        ip = s.getsockname()[0]
-        s.close()
-        return ip
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            return s.getsockname()[0]
     except Exception:
-        return '127.0.0.1'
+        return "127.0.0.1"
 
-
-# ── App State (shared with main.py) ──────────────────────────────────────────
 
 class AppState:
-    """Thread-safe container for the live session state."""
-
+    """Shared application state between main loop and web interface."""
+    
     def __init__(self):
-        self._lock  = threading.Lock()
-        self._state = {
-            'rep_count':     0,
-            'exercise':      'squat',
-            'phase':         'idle',
-            'errors':        [],
-            'angles':        {},
-            'fps':           0.0,
-            'locked':        False,
-            'session_start': time.time(),
+        self.data = {
+            'rep_count': 0,
+            'exercise': 'squat',
+            'phase': 'idle',
+            'errors': [],
+            'angles': {},
+            'fps': 0,
+            'locked': False,
+            'session_secs': 0,
+            'total_feedbacks': 0,
+            'ai_ready': False  # ✅ Local AI status instead of ollama
         }
-        self._feedback_log  = []                        # max 100 entries
-        self._frame_queue   = queue.Queue(maxsize=2)    # latest JPEG bytes
-        # Commands queued by the web UI for main.py to consume
-        self._cmd_queue     = queue.Queue(maxsize=16)
+        self.command_queue = queue.Queue()
+        self.feedback_log = []
+        self.frame_data = None
+        self.lock = threading.Lock()
 
-    # ── State helpers ─────────────────────────────────────────────────────────
+    def update(self, new_data):
+        with self.lock:
+            self.data.update(new_data)
 
-    def update(self, **kwargs):
-        with self._lock:
-            self._state.update(kwargs)
+    def get_snapshot(self):
+        with self.lock:
+            return self.data.copy()
 
-    def get(self) -> dict:
-        with self._lock:
-            return dict(self._state)
-
-    def log_feedback(self, msg_type: str, message: str):
-        with self._lock:
-            self._feedback_log.append({
+    def add_feedback(self, msg_type: str, message: str):
+        with self.lock:
+            self.feedback_log.append({
                 'timestamp': time.strftime('%H:%M:%S'),
-                'type':      msg_type,
-                'message':   message,
+                'type': msg_type,
+                'message': message
             })
-            if len(self._feedback_log) > 100:
-                self._feedback_log.pop(0)
+            if len(self.feedback_log) > 100:
+                self.feedback_log.pop(0)
 
-    def get_feedback_log(self, n: int = 20) -> list:
-        with self._lock:
-            return list(self._feedback_log[-n:])
-
-    # ── Frame helpers ─────────────────────────────────────────────────────────
-
-    def push_frame(self, jpeg_bytes: bytes):
-        """Called by main.py every frame with the latest annotated JPEG."""
-        # Drop oldest frame if queue is full (always keep latest)
-        if self._frame_queue.full():
-            try:
-                self._frame_queue.get_nowait()
-            except queue.Empty:
-                pass
-        try:
-            self._frame_queue.put_nowait(jpeg_bytes)
-        except queue.Full:
-            pass
-
-    def next_frame(self, timeout: float = 1.0):
-        """Block until a new frame arrives (or timeout). Returns bytes or None."""
-        try:
-            return self._frame_queue.get(timeout=timeout)
-        except queue.Empty:
-            return None
-
-    # ── Command helpers ───────────────────────────────────────────────────────
-
-    def push_command(self, cmd: dict):
-        """Web UI → main.py command (lock, unlock, reset, set_exercise)."""
-        try:
-            self._cmd_queue.put_nowait(cmd)
-        except queue.Full:
-            pass
-
-    def pop_command(self):
-        """main.py calls this in its loop to drain web-UI commands. Non-blocking."""
-        try:
-            return self._cmd_queue.get_nowait()
-        except queue.Empty:
-            return None
-
-
-# ── Dashboard HTML (inline – no template files needed) ───────────────────────
-
-_DASHBOARD_HTML = """<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>🏋️ Fitness Coach</title>
-<style>
-  :root {
-    --bg:     #0d0d0d;
-    --card:   #1a1a2e;
-    --accent: #e94560;
-    --green:  #00d4aa;
-    --yellow: #f5a623;
-    --text:   #e0e0e0;
-    --muted:  #888;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    background: var(--bg);
-    color: var(--text);
-    font-family: 'Segoe UI', system-ui, sans-serif;
-    min-height: 100vh;
-    padding-bottom: env(safe-area-inset-bottom);
-  }
-
-  /* ── Header ── */
-  header {
-    background: var(--card);
-    padding: 12px 16px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    border-bottom: 2px solid var(--accent);
-    position: sticky;
-    top: 0;
-    z-index: 100;
-  }
-  header h1 { font-size: 1.1rem; font-weight: 700; letter-spacing: 0.05em; }
-  #status-dot {
-    width: 10px; height: 10px; border-radius: 50%;
-    background: #555; display: inline-block; margin-right: 6px;
-    transition: background 0.4s;
-  }
-  #status-dot.live { background: var(--green); box-shadow: 0 0 8px var(--green); }
-
-  /* ── Video ── */
-  #video-wrap {
-    width: 100%; max-width: 640px; margin: 12px auto;
-    border-radius: 10px; overflow: hidden;
-    border: 2px solid #333;
-    background: #000;
-    aspect-ratio: 4/3;
-    display: flex; align-items: center; justify-content: center;
-  }
-  #video-wrap img { width: 100%; height: 100%; object-fit: cover; }
-
-  /* ── Stats row ── */
-  .stats-row {
-    display: flex; gap: 10px; padding: 0 12px 12px;
-    max-width: 640px; margin: 0 auto;
-    flex-wrap: wrap;
-  }
-  .stat-card {
-    flex: 1; min-width: 80px;
-    background: var(--card); border-radius: 10px;
-    padding: 10px 8px; text-align: center;
-    border: 1px solid #2a2a4a;
-  }
-  .stat-card .val {
-    font-size: 2rem; font-weight: 800;
-    color: var(--green); line-height: 1;
-  }
-  .stat-card .lbl { font-size: 0.65rem; color: var(--muted); margin-top: 3px; letter-spacing: 0.08em; text-transform: uppercase; }
-
-  /* ── Phase / Exercise ── */
-  .info-row {
-    display: flex; gap: 10px; padding: 0 12px 12px;
-    max-width: 640px; margin: 0 auto;
-  }
-  .info-pill {
-    flex: 1; background: var(--card); border-radius: 8px;
-    padding: 8px 10px; font-size: 0.8rem; text-align: center;
-    border: 1px solid #2a2a4a;
-  }
-  .info-pill span { display: block; color: var(--muted); font-size: 0.6rem; text-transform: uppercase; margin-bottom: 2px; }
-  #p-phase    { color: var(--yellow); font-weight: 700; }
-  #p-exercise { color: var(--accent); font-weight: 700; text-transform: capitalize; }
-
-  /* ── Error box ── */
-  #error-box {
-    display: none; max-width: 640px; margin: 0 auto 10px;
-    background: rgba(233,69,96,0.15); border: 1px solid var(--accent);
-    border-radius: 8px; padding: 10px 14px; font-size: 0.85rem;
-    color: var(--accent); text-align: center; font-weight: 600;
-  }
-  #error-box.visible { display: block; }
-
-  /* ── Angles table ── */
-  #angles-section {
-    max-width: 640px; margin: 0 auto 12px; padding: 0 12px;
-  }
-  #angles-section h3 { font-size: 0.7rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.1em; margin-bottom: 6px; }
-  #angles-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
-  #angles-table td { padding: 4px 6px; }
-  #angles-table td:first-child { color: var(--muted); }
-  #angles-table td:last-child  { color: var(--green); font-weight: 700; text-align: right; }
-
-  /* ── Controls ── */
-  .controls {
-    max-width: 640px; margin: 0 auto 16px; padding: 0 12px;
-  }
-  .controls h3 { font-size: 0.7rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.1em; margin-bottom: 8px; }
-  .btn-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
-  .btn {
-    flex: 1; min-width: 80px;
-    background: var(--card); color: var(--text);
-    border: 1px solid #3a3a5a; border-radius: 8px;
-    padding: 12px 8px; font-size: 0.85rem; font-weight: 600;
-    cursor: pointer; text-align: center; transition: all 0.2s;
-    -webkit-tap-highlight-color: transparent;
-  }
-  .btn:active, .btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .btn-lock   { border-color: var(--green);  }
-  .btn-unlock { border-color: var(--yellow); }
-  .btn-reset  { border-color: #555; }
-
-  /* ── Feedback log ── */
-  #feedback-section {
-    max-width: 640px; margin: 0 auto 24px; padding: 0 12px;
-  }
-  #feedback-section h3 { font-size: 0.7rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.1em; margin-bottom: 6px; }
-  #feedback-list { list-style: none; }
-  #feedback-list li {
-    background: var(--card); border-radius: 6px;
-    padding: 7px 10px; margin-bottom: 5px;
-    font-size: 0.78rem; display: flex; gap: 8px; align-items: baseline;
-    border-left: 3px solid #333;
-  }
-  #feedback-list li.correction   { border-color: var(--accent); }
-  #feedback-list li.encouragement{ border-color: var(--green); }
-  #feedback-list li.evaluation   { border-color: var(--yellow); }
-  .fb-time { color: var(--muted); font-size: 0.68rem; white-space: nowrap; }
-  .fb-msg  { flex: 1; }
-</style>
-</head>
-<body>
-
-<header>
-  <h1>🏋️ Fitness Coach</h1>
-  <div>
-    <span id="status-dot"></span>
-    <span id="status-txt" style="font-size:0.75rem;color:var(--muted)">Connecting…</span>
-  </div>
-</header>
-
-<!-- Live video -->
-<div id="video-wrap">
-  <img id="video" src="/video_feed" alt="Live feed" onerror="this.src='/static/no_signal.svg'" />
-</div>
-
-<!-- Stats -->
-<div class="stats-row">
-  <div class="stat-card"><div class="val" id="s-reps">0</div><div class="lbl">Reps</div></div>
-  <div class="stat-card"><div class="val" id="s-fps">0</div><div class="lbl">FPS</div></div>
-  <div class="stat-card"><div class="val" id="s-time">0:00</div><div class="lbl">Time</div></div>
-</div>
-
-<!-- Phase / Exercise -->
-<div class="info-row">
-  <div class="info-pill"><span>Phase</span><div id="p-phase">IDLE</div></div>
-  <div class="info-pill"><span>Exercise</span><div id="p-exercise">squat</div></div>
-</div>
-
-<!-- Error -->
-<div id="error-box"></div>
-
-<!-- Angles -->
-<div id="angles-section">
-  <h3>📐 Joint Angles</h3>
-  <table id="angles-table"><tbody id="angles-rows"></tbody></table>
-</div>
-
-<!-- Controls -->
-<div class="controls">
-  <h3>🎮 Controls</h3>
-  <div class="btn-row">
-    <button class="btn btn-lock"   onclick="sendCmd('lock')">🔒 Lock</button>
-    <button class="btn btn-unlock" onclick="sendCmd('unlock')">🔓 Unlock</button>
-    <button class="btn btn-reset"  onclick="sendCmd('reset_reps')">🔄 Reset</button>
-  </div>
-  <div class="btn-row">
-    <button class="btn active" id="btn-squat"  onclick="setExercise('squat')">🦵 Squat</button>
-    <button class="btn"        id="btn-pushup" onclick="setExercise('pushup')">💪 Push-up</button>
-  </div>
-</div>
-
-<!-- Feedback log -->
-<div id="feedback-section">
-  <h3>💬 Coaching Log</h3>
-  <ul id="feedback-list"></ul>
-</div>
-
-<script>
-// ── SSE live state ─────────────────────────────────────────────────────────
-const dot = document.getElementById('status-dot');
-const txt = document.getElementById('status-txt');
-
-const es = new EventSource('/stream');
-es.onopen = () => {
-  dot.classList.add('live');
-  txt.textContent = 'Live';
-};
-es.onerror = () => {
-  dot.classList.remove('live');
-  txt.textContent = 'Reconnecting…';
-};
-
-const ANGLE_LABELS = {
-  left_knee:  'Left Knee',
-  right_knee: 'Right Knee',
-  left_hip:   'Left Hip',
-  right_hip:  'Right Hip',
-  left_elbow: 'Left Elbow',
-  right_elbow:'Right Elbow',
-  left_shoulder: 'Left Shoulder',
-  right_shoulder:'Right Shoulder',
-};
-
-es.onmessage = (e) => {
-  const d = JSON.parse(e.data);
-
-  document.getElementById('s-reps').textContent     = d.rep_count;
-  document.getElementById('s-fps').textContent      = (d.fps || 0).toFixed(0);
-  document.getElementById('p-phase').textContent    = (d.phase   || 'IDLE').toUpperCase();
-  document.getElementById('p-exercise').textContent = d.exercise || 'squat';
-
-  // Session timer
-  const m = Math.floor(d.session_secs / 60);
-  const s = String(d.session_secs % 60).padStart(2, '0');
-  document.getElementById('s-time').textContent = `${m}:${s}`;
-
-  // Errors
-  const eb = document.getElementById('error-box');
-  if (d.errors && d.errors.length) {
-    eb.textContent = '⚠ ' + d.errors.map(e => e.replace(/_/g, ' ').toUpperCase()).join(' | ');
-    eb.classList.add('visible');
-  } else {
-    eb.classList.remove('visible');
-  }
-
-  // Angles
-  const tbody = document.getElementById('angles-rows');
-  tbody.innerHTML = '';
-  for (const [k, v] of Object.entries(d.angles || {})) {
-    if (typeof v !== 'number') continue;
-    const label = ANGLE_LABELS[k] || k.replace(/_/g, ' ');
-    const tr = document.createElement('tr');
-    tr.innerHTML = `<td>${label}</td><td>${v.toFixed(1)}°</td>`;
-    tbody.appendChild(tr);
-  }
-
-  // Exercise buttons
-  document.getElementById('btn-squat').classList.toggle('active',  d.exercise === 'squat');
-  document.getElementById('btn-pushup').classList.toggle('active', d.exercise === 'pushup');
-};
-
-// ── Polling feedback log ───────────────────────────────────────────────────
-let _lastFbCount = 0;
-function pollFeedback() {
-  fetch('/api/feedback_log')
-    .then(r => r.json())
-    .then(data => {
-      const log  = data.log || [];
-      if (log.length === _lastFbCount) return;
-      _lastFbCount = log.length;
-      const ul = document.getElementById('feedback-list');
-      ul.innerHTML = '';
-      // newest first
-      [...log].reverse().forEach(item => {
-        const li = document.createElement('li');
-        li.className = item.type || '';
-        li.innerHTML = `<span class="fb-time">${item.timestamp}</span><span class="fb-msg">${item.message}</span>`;
-        ul.appendChild(li);
-      });
-    })
-    .catch(() => {});
-}
-setInterval(pollFeedback, 3000);
-pollFeedback();
-
-// ── Commands ──────────────────────────────────────────────────────────────
-function sendCmd(cmd) {
-  fetch('/api/command', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({cmd})
-  }).then(r => r.json())
-    .then(d => { if (d.status !== 'ok') console.warn('cmd failed', d); })
-    .catch(() => {});
-}
-
-function setExercise(ex) {
-  fetch('/api/command', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({cmd: 'set_exercise', exercise: ex})
-  });
-}
-</script>
-</body>
-</html>"""
-
-
-# ── Flask app factory ─────────────────────────────────────────────────────────
-
-def create_app(state: AppState) -> Flask:
-    """Create and return the Flask app, bound to the given AppState."""
-
-    app = Flask(__name__)
-
-    # ── Routes ────────────────────────────────────────────────────────────────
-
-    @app.route('/')
-    def dashboard():
-        return render_template_string(_DASHBOARD_HTML)
-
-    @app.route('/video_feed')
-    def video_feed():
-        def _gen():
-            while True:
-                frame = state.next_frame(timeout=1.0)
-                if frame is None:
-                    continue
-                yield (
-                    b'--frame\r\n'
-                    b'Content-Type: image/jpeg\r\n\r\n' + frame + b'\r\n'
-                )
-        return Response(
-            stream_with_context(_gen()),
-            mimetype='multipart/x-mixed-replace; boundary=frame'
-        )
-
-    @app.route('/stream')
-    def sse_stream():
-        """Server-Sent Events: push live session state every 500 ms."""
-        def _gen():
-            while True:
-                s = state.get()
-                data = {
-                    'rep_count':    s['rep_count'],
-                    'exercise':     s['exercise'],
-                    'phase':        s['phase'],
-                    'errors':       s['errors'],
-                    'angles':       s['angles'],
-                    'fps':          s['fps'],
-                    'locked':       s['locked'],
-                    'session_secs': int(time.time() - s['session_start']),
-                }
-                yield f"data: {json.dumps(data)}\n\n"
-                time.sleep(0.5)
-        return Response(
-            stream_with_context(_gen()),
-            mimetype='text/event-stream',
-            headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'}
-        )
-
-    @app.route('/api/status')
-    def api_status():
-        s = state.get()
-        return jsonify({
-            **s,
-            'session_secs': int(time.time() - s['session_start']),
-        })
-
-    @app.route('/api/feedback_log')
-    def api_feedback_log():
-        n = request.args.get('n', 20, type=int)
-        return jsonify({'log': state.get_feedback_log(n)})
-
-    @app.route('/api/command', methods=['POST'])
-    def api_command():
-        data = request.get_json(silent=True) or {}
-        cmd  = data.get('cmd', '')
-        if cmd not in ('lock', 'unlock', 'reset_reps', 'set_exercise'):
-            return jsonify({'status': 'unknown_command', 'cmd': cmd}), 400
-        state.push_command(data)
-        return jsonify({'status': 'ok', 'cmd': cmd})
-
-    return app
-
-
-# ── WebInterface (started from main.py) ──────────────────────────────────────
 
 class WebInterface:
-    """
-    Wraps Flask + QR code display.
+    """Flask web server for the fitness coach dashboard."""
+    
+    def __init__(self, app_state: AppState, config: dict = None):
+        self.app_state = app_state
+        self.config = config or {}
+        self.port = self.config.get('port', 8080)
+        self.host = self.config.get('host', '0.0.0.0')
+        
+        self.app = Flask(__name__)
+        self.app.config['SECRET_KEY'] = 'fitness-coach-2025'
+        self._setup_routes()
+        
+        self.server_thread = None
+        self.running = False
 
-    Usage in main.py:
-        web = WebInterface(app_state, port=8080)
-        web.start()
-        # in the frame loop:
-        web.push_frame(jpeg_bytes)
-        # to read commands from the phone:
-        cmd = app_state.pop_command()
-    """
+    def _setup_routes(self):
+        """Set up all Flask routes."""
+        
+        @self.app.route('/')
+        def dashboard():
+            return render_template_string(DASHBOARD_HTML)
 
-    def __init__(self, state: AppState, port: int = 8080, **_ignored):
-        self.state   = state
-        self.port    = port
-        self._app    = create_app(state)
-        self._thread = None
+        @self.app.route('/video_feed')
+        def video_feed():
+            return Response(
+                self._generate_frames(),
+                mimetype='multipart/x-mixed-replace; boundary=frame'
+            )
 
-    def start(self, port: int = None) -> str:
-        """Launch Flask in a background daemon thread, print QR, return URL."""
-        if port:
-            self.port = port
-        self._thread = threading.Thread(
-            target=self._run, daemon=True, name='WebInterface'
-        )
-        self._thread.start()
-        time.sleep(0.5)   # give Flask a moment to bind
-        return self._print_qr()
+        @self.app.route('/stream')
+        def stream():
+            return Response(
+                stream_with_context(self._generate_events()),
+                mimetype='text/event-stream'
+            )
 
-    def _run(self):
-        from werkzeug.serving import make_server
-        import logging
-        log = logging.getLogger('werkzeug')
-        log.setLevel(logging.ERROR)   # suppress request logs
-        srv = make_server('0.0.0.0', self.port, self._app)
-        srv.serve_forever()
+        @self.app.route('/api/status')
+        def api_status():
+            return jsonify(self.app_state.get_snapshot())
 
-    def push_frame(self, jpeg_bytes: bytes):
-        """Feed a new annotated frame (as JPEG bytes) to the live stream."""
-        self.state.push_frame(jpeg_bytes)
+        @self.app.route('/api/feedback_log')
+        def api_feedback_log():
+            with self.app_state.lock:
+                return jsonify(self.app_state.feedback_log.copy())
 
-    def _print_qr(self) -> str:
-        ip  = get_local_ip()
-        url = f"http://{ip}:{self.port}"
-        print("\n" + "═" * 50)
-        print(f"  📱  Web Dashboard → {url}")
-        print("  Scan QR code with your phone:\n")
-        if _QRCODE_AVAILABLE:
-            qr = qrcode.QRCode(border=1)
+        @self.app.route('/api/command', methods=['POST'])
+        def api_command():
+            try:
+                data = request.get_json() or {}
+                self.app_state.command_queue.put(data)
+                return jsonify({'status': 'ok'})
+            except Exception as e:
+                return jsonify({'error': str(e)}), 400
+
+        @self.app.route('/health')
+        def health():
+            """✅ Local AI model health check (not PC server)"""
+            data = self.app_state.get_snapshot()
+            return jsonify({
+                'status': 'ok',
+                'ai_model': data.get('ai_ready', False)  # Local AI status
+            })
+
+        @self.app.route('/qr')
+        def qr_code():
+            if not _QRCODE_AVAILABLE:
+                return "QR code generation not available", 500
+            
+            local_ip = get_local_ip()
+            url = f"http://{local_ip}:{self.port}"
+            
+            qr = qrcode.QRCode(version=1, box_size=10, border=5)
             qr.add_data(url)
             qr.make(fit=True)
-            qr.print_ascii(invert=True)
-        else:
-            print("  (install qrcode[pil] to show QR in terminal)")
-        print("═" * 50 + "\n")
-        return url
+            
+            img = qr.make_image(fill_color="black", back_color="white")
+            img_io = io.BytesIO()
+            img.save(img_io, 'PNG')
+            img_io.seek(0)
+            
+            return Response(img_io.getvalue(), mimetype='image/png')
+
+    def _generate_frames(self):
+        """Generate MJPEG frames for video feed."""
+        while self.running:
+            if self.app_state.frame_data:
+                yield (b'--frame\r\n'
+                       b'Content-Type: image/jpeg\r\n\r\n' + 
+                       self.app_state.frame_data + b'\r\n')
+            time.sleep(0.033)  # ~30 FPS
+
+    def _generate_events(self):
+        """Generate Server-Sent Events for live updates."""
+        while self.running:
+            data = self.app_state.get_snapshot()
+            yield f"data: {json.dumps(data)}\n\n"
+            time.sleep(0.5)  # 2 Hz updates
+
+    def push_frame(self, frame_bytes):
+        """Update the current frame for video streaming."""
+        self.app_state.frame_data = frame_bytes
+
+    def start(self):
+        """Start the web server in a separate thread."""
+        self.running = True
+        self.server_thread = threading.Thread(
+            target=self._run_server,
+            daemon=True
+        )
+        self.server_thread.start()
+        
+        # Generate QR code if available
+        if _QRCODE_AVAILABLE:
+            self._print_qr_info()
+
+    def _run_server(self):
+        """Run the Flask development server."""
+        self.app.run(
+            host=self.host,
+            port=self.port,
+            debug=False,
+            threaded=True,
+            use_reloader=False
+        )
+
+    def _print_qr_info(self):
+        """Print QR code access information."""
+        local_ip = get_local_ip()
+        url = f"http://{local_ip}:{self.port}"
+        
+        print(f"📱 Web Dashboard: {url}")
+        print(f"🔗 QR Code: {url}/qr")
+        print("   Scan with your phone to access the dashboard!")
+
+    def stop(self):
+        """Stop the web server."""
+        self.running = False
+
+
+# ── Dashboard HTML Template ───────────────────────────────────────────────────
+DASHBOARD_HTML = '''
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>🏋️ Fitness Coach - Jetson</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    
+    body {
+      font-family: 'Segoe UI', sans-serif;
+      background: linear-gradient(135deg, #1e3c72 0%, #2a5298 100%);
+      color: white;
+      min-height: 100vh;
+      padding: 10px;
+    }
+    
+    .container {
+      max-width: 1200px;
+      margin: 0 auto;
+    }
+    
+    .header {
+      text-align: center;
+      margin-bottom: 20px;
+      padding: 20px;
+      background: rgba(0,0,0,0.3);
+      border-radius: 10px;
+    }
+    
+    .title {
+      font-size: 2.5rem;
+      font-weight: bold;
+      margin-bottom: 10px;
+    }
+    
+    .status-bar {
+      display: flex;
+      justify-content: center;
+      gap: 20px;
+      flex-wrap: wrap;
+    }
+    
+    .status-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: rgba(255,255,255,0.1);
+      padding: 8px 15px;
+      border-radius: 20px;
+      font-size: 0.9rem;
+    }
+    
+    .status-dot {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: #ff4444;
+    }
+    
+    .status-dot.online { background: #00ff88; }
+    
+    .main-grid {
+      display: grid;
+      grid-template-columns: 1fr 300px;
+      gap: 20px;
+      margin-bottom: 20px;
+    }
+    
+    @media (max-width: 768px) {
+      .main-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+    
+    .video-section {
+      background: rgba(0,0,0,0.4);
+      border-radius: 15px;
+      padding: 20px;
+    }
+    
+    .video-container {
+      position: relative;
+      width: 100%;
+      max-width: 640px;
+      margin: 0 auto;
+      border-radius: 10px;
+      overflow: hidden;
+      background: #000;
+    }
+    
+    .video-stream {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+    
+    .stats-panel {
+      background: rgba(0,0,0,0.4);
+      border-radius: 15px;
+      padding: 20px;
+    }
+    
+    .rep-counter {
+      text-align: center;
+      margin-bottom: 30px;
+    }
+    
+    .rep-number {
+      font-size: 4rem;
+      font-weight: bold;
+      color: #00ff88;
+      text-shadow: 0 0 20px rgba(0,255,136,0.5);
+    }
+    
+    .rep-label {
+      font-size: 1.2rem;
+      opacity: 0.8;
+      margin-top: 5px;
+    }
+    
+    .exercise-badge {
+      background: linear-gradient(45deg, #ff6b6b, #ee5a24);
+      padding: 10px 20px;
+      border-radius: 25px;
+      font-weight: bold;
+      text-align: center;
+      margin-bottom: 20px;
+      font-size: 1.1rem;
+    }
+    
+    .phase-badge {
+      padding: 8px 15px;
+      border-radius: 20px;
+      font-weight: bold;
+      text-align: center;
+      margin-bottom: 20px;
+    }
+    
+    .phase-idle { background: #6c757d; }
+    .phase-down { background: #17a2b8; }
+    .phase-up { background: #28a745; }
+    .phase-hold { background: #ffc107; color: #000; }
+    
+    .controls {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 20px;
+    }
+    
+    .btn {
+      padding: 12px;
+      border: none;
+      border-radius: 8px;
+      font-weight: bold;
+      cursor: pointer;
+      transition: all 0.3s;
+      font-size: 0.9rem;
+    }
+    
+    .btn-primary { background: #007bff; color: white; }
+    .btn-success { background: #28a745; color: white; }
+    .btn-warning { background: #ffc107; color: #000; }
+    .btn-danger { background: #dc3545; color: white; }
+    
+    .btn:hover { transform: translateY(-2px); }
+    .btn:active { transform: translateY(0); }
+    
+    .angles-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 20px;
+    }
+    
+    .angle-item {
+      background: rgba(255,255,255,0.1);
+      padding: 10px;
+      border-radius: 8px;
+      text-align: center;
+    }
+    
+    .angle-label {
+      font-size: 0.8rem;
+      opacity: 0.7;
+      margin-bottom: 5px;
+    }
+    
+    .angle-value {
+      font-size: 1.2rem;
+      font-weight: bold;
+      color: #ffc107;
+    }
+    
+    .error-card {
+      background: linear-gradient(45deg, #dc3545, #c82333);
+      padding: 15px;
+      border-radius: 10px;
+      margin-bottom: 20px;
+      display: none;
+      text-align: center;
+      font-weight: bold;
+    }
+    
+    .exercise-selector {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 20px;
+    }
+    
+    .pulse {
+      animation: pulse 0.6s ease-in-out;
+    }
+    
+    @keyframes pulse {
+      0%, 100% { transform: scale(1); }
+      50% { transform: scale(1.1); }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div class="title">🏋️ FITNESS COACH</div>
+      <div class="status-bar">
+        <div class="status-item">
+          <span class="status-dot" id="serverDot"></span>
+          <span id="serverLabel">Jetson</span>
+        </div>
+        <div class="status-item">
+          <span class="status-dot" id="aiDot"></span>
+          <span id="aiLabel">AI Model</span>
+        </div>
+      </div>
+    </div>
+    
+    <div class="main-grid">
+      <div class="video-section">
+        <div class="video-container">
+          <img src="/video_feed" alt="Live Feed" class="video-stream" />
+        </div>
+      </div>
+      
+      <div class="stats-panel">
+        <div class="rep-counter">
+          <div class="rep-number" id="repCount">0</div>
+          <div class="rep-label">REPETITIONS</div>
+        </div>
+        
+        <div class="exercise-badge" id="exerciseBadge">SQUAT</div>
+        <div class="phase-badge phase-idle" id="phaseBadge">IDLE</div>
+        
+        <div class="error-card" id="errorCard">
+          <div id="errorText">No errors</div>
+        </div>
+        
+        <div class="controls">
+          <button class="btn btn-success" onclick="sendCmd('lock')">🔒 LOCK</button>
+          <button class="btn btn-warning" onclick="sendCmd('unlock')">🔓 UNLOCK</button>
+          <button class="btn btn-danger" onclick="sendCmd('reset')">🔄 RESET</button>
+          <button class="btn btn-primary" onclick="location.reload()">📊 REFRESH</button>
+        </div>
+        
+        <div class="angles-grid">
+          <div class="angle-item">
+            <div class="angle-label">AVG KNEE</div>
+            <div class="angle-value" id="ang-avg_knee">—</div>
+          </div>
+          <div class="angle-item">
+            <div class="angle-label">LEFT HIP</div>
+            <div class="angle-value" id="ang-left_hip">—</div>
+          </div>
+          <div class="angle-item">
+            <div class="angle-label">RIGHT HIP</div>
+            <div class="angle-value" id="ang-right_hip">—</div>
+          </div>
+          <div class="angle-item">
+            <div class="angle-label">BACK</div>
+            <div class="angle-value" id="ang-back">—</div>
+          </div>
+        </div>
+        
+        <div class="exercise-selector">
+          <button class="btn btn-primary" onclick="setExercise('squat')">SQUAT</button>
+          <button class="btn btn-primary" onclick="setExercise('pushup')">PUSHUP</button>
+          <button class="btn btn-primary" onclick="setExercise('lunge')">LUNGE</button>
+          <button class="btn btn-primary" onclick="setExercise('plank')">PLANK</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let prevRepCount = 0;
+
+    // ── SSE connection ─────────────────────────────────────────────────
+    function connectSSE() {
+      const evtSource = new EventSource('/stream');
+
+      evtSource.onopen = () => {
+        setServerStatus(true);
+      };
+
+      evtSource.onerror = () => {
+        setServerStatus(false);
+        setTimeout(connectSSE, 3000);
+        evtSource.close();
+      };
+
+      evtSource.onmessage = (e) => {
+        try {
+          const d = JSON.parse(e.data);
+          updateDashboard(d);
+        } catch (_) {}
+      };
+    }
+
+    // ── Dashboard update ───────────────────────────────────────────────
+    function updateDashboard(d) {
+      // Rep counter with animation
+      const repEl = document.getElementById('repCount');
+      if (d.rep_count !== prevRepCount) {
+        repEl.classList.remove('pulse');
+        void repEl.offsetWidth;
+        repEl.classList.add('pulse');
+        prevRepCount = d.rep_count;
+      }
+      repEl.textContent = d.rep_count;
+
+      // Exercise
+      document.getElementById('exerciseBadge').textContent = d.exercise.toUpperCase();
+
+      // Phase
+      const phaseEl = document.getElementById('phaseBadge');
+      phaseEl.textContent = (d.phase || 'IDLE').toUpperCase();
+      phaseEl.className = 'phase-badge phase-' + (d.phase || 'idle').toLowerCase();
+
+      // Errors
+      const errorCard = document.getElementById('errorCard');
+      if (d.errors && d.errors.length > 0) {
+        errorCard.style.display = 'block';
+        document.getElementById('errorText').textContent =
+          d.errors.map(e => e.replace(/_/g, ' ').toUpperCase()).join(' | ');
+      } else {
+        errorCard.style.display = 'none';
+      }
+
+      // Angles
+      const angleKeys = ['avg_knee', 'left_hip', 'right_hip', 'back'];
+      angleKeys.forEach(key => {
+        const el = document.getElementById('ang-' + key);
+        if (el) {
+          const val = d.angles && d.angles[key];
+          el.textContent = (val !== undefined && val !== null) ? Math.round(val) + '°' : '—';
+        }
+      });
+    }
+
+    // ── Commands ───────────────────────────────────────────────────────
+    function sendCmd(cmd) {
+      fetch('/api/command', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ cmd })
+      }).catch(() => {});
+    }
+
+    function setExercise(exercise) {
+      fetch('/api/command', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ cmd: 'set_exercise', exercise })
+      }).catch(() => {});
+    }
+
+    // ── Status indicators ──────────────────────────────────────────────
+    function setServerStatus(online) {
+      const dot = document.getElementById('serverDot');
+      const label = document.getElementById('serverLabel');
+      dot.className = 'status-dot ' + (online ? 'online' : 'offline');
+      label.textContent = online ? 'Jetson Online' : 'Jetson Offline';
+    }
+
+    function pollAiStatus() {
+      fetch('/health')
+        .then(r => r.json())
+        .then(d => {
+          const dot = document.getElementById('aiDot');
+          const label = document.getElementById('aiLabel');
+          dot.className = 'status-dot ' + (d.ai_model ? 'online' : 'offline');
+          label.textContent = d.ai_model ? 'AI Ready ✓' : 'AI Loading...';
+        })
+        .catch(() => {});
+    }
+
+    // ── Init ───────────────────────────────────────────────────────────
+    connectSSE();
+    setInterval(pollAiStatus, 5000);
+    pollAiStatus();
+  </script>
+</body>
+</html>
+'''
