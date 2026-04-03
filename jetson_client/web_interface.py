@@ -3,7 +3,7 @@ WEB_INTERFACE.PY - Flask web dashboard for FitnessCoach V2
 Serves a mobile-friendly UI on port 8080 accessible via QR code.
 Flow: phone scans QR → lock-in → pick exercise → live dashboard → summary
 
-pip install flask qrcode[pil] pillow requests
+pip install flask qrcode[pil] pillow requests pyyaml
 """
 
 import threading
@@ -25,11 +25,14 @@ try:
     _CV2_AVAILABLE = True
 except ImportError:
     _CV2_AVAILABLE = False
-
-
-PC_SERVER_URL = "http://127.0.0.1:5000"
-
-
+####new
+import yaml
+_cfg = yaml.safe_load(open(os.path.join(os.path.dirname(__file__), 'config.yaml')))
+PC_SERVER_URL = "http://{}:{}".format(
+    _cfg.get('server', {}).get('pc_url', '127.0.0.1'),
+    _cfg.get('server', {}).get('port', 5000)
+)
+###
 def get_local_ip() -> str:
     """Return the LAN IP of the Jetson (used to build the QR code URL)."""
     try:
