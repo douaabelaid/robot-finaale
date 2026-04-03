@@ -1,358 +1,269 @@
+
 """
-COACHING_ENGINE.PY - AI Coaching with Ollama + Phi3
-- Error feedback with cooldown
-- Encouragement every 60 seconds
-- Male voice via TTSEngine
-Date: 2025
+COACHING_ENGINE.PY - Hybrid AI Coach
+- Primary : facebook/opt-125m (real AI generation on Jetson)
+- Fallback : Contextual rule-based phrases (instant, zero RAM)
 """
 
-import requests
-import threading
 import time
+import threading
 from typing import Dict, List, Optional
 
-
-# â”€â”€ Ollama config â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-OLLAMA_URL   = "http://localhost:11434/api/generate"
-OLLAMA_MODEL = "tinyllama"
-
-# â”€â”€ Timing â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-ERROR_COOLDOWN_SEC     = 60        # âœ… 1 minute avant de rÃ©pÃ©ter la mÃªme erreur
-ENCOURAGEMENT_INTERVAL = 300       # âœ… encouragement toutes les 5 minutes
-OLLAMA_TIMEOUT_SEC     = 25
-
-# â”€â”€ Fallback messages (if Ollama offline) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-FALLBACK_ERRORS = {
-    "depth_insufficient": "Go deeper! Thighs parallel to floor.",
-    "asymmetry":          "Both sides uneven. Focus on balance.",
-    "knees_inward":       "Push knees out! Keep them over toes.",
-    "back_bent":          "Straighten your back! Tighten your core.",
+FEEDBACK = {
+    "knees_inward": [
+        "Push knees out! Keep them over toes.",
+        "Drive those knees outward now!",
+        "Knees out, activate your glutes!",
+        "Spread the floor with your feet!",
+        "Knees caving in, push them wide!",
+    ],
+    "depth_insufficient": [
+        "Go deeper! Thighs parallel to floor.",
+        "Squat lower, break parallel!",
+        "More depth! Get those hips below knees.",
+        "Full range of motion, go lower!",
+        "Deeper squat, you can do it!",
+    ],
+    "asymmetry": [
+        "Both sides uneven. Focus on balance.",
+        "Left and right not equal, fix it!",
+        "Keep your weight evenly distributed!",
+        "Balance both sides, stay symmetric!",
+        "One side weaker, engage both equally!",
+    ],
+    "back_bent": [
+        "Straighten your back! Tighten your core.",
+        "Chest up, do not round your back!",
+        "Spine neutral, brace your core!",
+        "Keep your torso upright!",
+        "Back straight, engage your core now!",
+    ],
 }
 
-FALLBACK_ENCOURAGEMENT = [
-    "Great work! Keep pushing!",
-    "Excellent form! Stay focused!",
-    "You are doing amazing!",
-    "Strong effort! Maintain that pace!",
-    "Perfect! Keep that rhythm going!",
+ENCOURAGEMENT_EARLY = [
+    "Great start! Keep that energy up!",
+    "Good form! Stay focused!",
+    "Nice work! Keep it going!",
+    "You are warming up well!",
 ]
+
+ENCOURAGEMENT_MID = [
+    "Halfway there! Stay strong!",
+    "Excellent effort! Keep pushing!",
+    "You are doing amazing! Do not stop!",
+    "Strong reps! Maintain that pace!",
+]
+
+ENCOURAGEMENT_LATE = [
+    "Almost done! Give it everything!",
+    "Final push, leave nothing behind!",
+    "You are a machine! Finish strong!",
+    "Last stretch, maximum effort!",
+]
+
+REP_MILESTONES = {
+    5:  "5 reps done! Solid start!",
+    10: "10 reps! Great work!",
+    15: "15 reps! You are on fire!",
+    20: "20 reps! Incredible effort!",
+    25: "25 reps! Beast mode!",
+    30: "30 reps! Absolute champion!",
+}
+
+ERROR_COOLDOWN_SEC     = 30
+ENCOURAGEMENT_INTERVAL = 60
+AI_TIMEOUT_SEC         = 4
 
 
 class CoachingEngine:
-    """
-    AI coaching engine using Ollama + Phi3
-    Generates spoken feedback via TTSEngine
-    """
 
     def __init__(self, tts_engine, config: dict = None):
         self.tts    = tts_engine
         self.config = config or {}
 
-        # Read intervals from config (fallback to module-level constants)
-        self._error_cooldown         = self.config.get('error_cooldown_sec',         ERROR_COOLDOWN_SEC)
-        self._encouragement_interval = self.config.get('encouragement_interval_sec', ENCOURAGEMENT_INTERVAL)
+        self._error_cooldown         = self.config.get("error_cooldown_sec",         ERROR_COOLDOWN_SEC)
+        self._encouragement_interval = self.config.get("encouragement_interval_sec", ENCOURAGEMENT_INTERVAL)
 
-        # Cooldown tracking per error
-        self._last_error_time: Dict[str, float] = {}
+        self._last_error_time:  Dict[str, float] = {}
+        self._last_encouragement = time.time()
+        self._encouragement_idx  = 0
+        self._total_feedbacks    = 0
+        self._session_start      = time.time()
+        self._pending            = False
+        self._debug_counter      = 0
+        self._last_rep_milestone = 0
+        self._error_phrase_idx:  Dict[str, int] = {}
 
-        # Encouragement tracking
-        self._last_encouragement  = time.time()
-        self._encouragement_idx   = 0
+        self._ai_pipe    = None
+        self._ai_ready   = False
+        self._ai_loading = True
+        threading.Thread(target=self._load_model, daemon=True).start()
 
-        # Session stats
-        self._total_feedbacks = 0
-        self._session_start   = time.time()
+        print("🧠 CoachingEngine ready | Hybrid AI (opt-125m + rule-based fallback)")
+        print(f"   Error cooldown    : {self._error_cooldown}s")
+        print(f"   Encouragement     : {self._encouragement_interval}s")
+        print("   Loading AI model in background...")
 
-        # Ollama availability
-        self._ollama_available = self._check_ollama()
-
-        # Pending flag (avoid overlapping Ollama calls)
-        self._pending = False
-
-        # Debug counter
-        self._debug_counter = 0
-
-        status = (
-            "âœ… Ollama + Phi3 connectÃ©"
-            if self._ollama_available
-            else "âš ï¸  Ollama offline â€” fallback messages actifs"
-        )
-        print(f"ðŸ§  CoachingEngine initialisÃ© | {status}")
-        print(f"   â±ï¸  Error cooldown    : {self._error_cooldown}s")
-        print(f"   â±ï¸  Encouragement     : {self._encouragement_interval}s")
-
-    # â”€â”€ Ollama â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-    def _check_ollama(self) -> bool:
-        """Ping Ollama to check availability"""
+    def _load_model(self):
         try:
-            r = requests.get(
-                "http://localhost:11434/api/tags",
-                timeout=2
+            from transformers import pipeline
+            self._ai_pipe = pipeline(
+                "text-generation",
+                model="facebook/opt-125m",
+                device=-1
             )
-            return r.status_code == 200
-        except Exception:
-            return False
-
-    def _ask_phi3(self, prompt: str) -> Optional[str]:
-        """Send prompt to Phi3 via Ollama"""
-        try:
-            payload = {
-                "model":  OLLAMA_MODEL,
-                "prompt": prompt,
-                "stream": False,
-                "options": {
-                    "temperature": 0.7,
-                    "num_predict": 30   # âœ… reduced from 40 to 30
-                }
-            }
-            r = requests.post(
-                OLLAMA_URL,
-                json=payload,
-                timeout=OLLAMA_TIMEOUT_SEC
-            )
-            if r.status_code == 200:
-                return r.json().get("response", "").strip()
+            self._ai_ready   = True
+            self._ai_loading = False
+            print("✅ AI model loaded! (facebook/opt-125m)")
         except Exception as e:
-            print(f"âš ï¸  Phi3 error: {e}")
-        return None
+            self._ai_ready   = False
+            self._ai_loading = False
+            print(f"⚠️  AI model failed to load: {e} — using rule-based only")
 
-    def _truncate(self, text: str, max_words: int = 12) -> str:
-        """
-        âœ… Truncate AI response to first sentence, max N words.
-        Also strips common Phi3 intro phrases like 'As a coach, I...'
-        """
-        if not text:
-            return text
+    def _ask_ai(self, error: str, exercise: str) -> Optional[str]:
+        if not self._ai_ready or self._ai_pipe is None:
+            return None
+        try:
+            prompt = f"Fitness coach correction for {error.replace('_', ' ')} during {exercise}:"
+            result = self._ai_pipe(
+                prompt,
+                max_new_tokens=12,
+                do_sample=True,
+                temperature=0.7,
+                pad_token_id=50256
+            )
+            raw      = result[0]["generated_text"]
+            response = raw[len(prompt):].strip()
+            for sep in [".", "!", "?", "\n"]:
+                if sep in response:
+                    response = response.split(sep)[0].strip()
+                    break
+            words = response.split()
+            if len(words) < 2:
+                return None
+            if len(words) > 10:
+                response = " ".join(words[:10])
+            return response.capitalize() + "!"
+        except Exception as e:
+            print(f"⚠️  AI error: {e}")
+            return None
 
-        # âœ… Remove common Phi3 intro patterns before the real advice
-        intro_patterns = [
-            "as a fitness coach,",
-            "as a coach,",
-            "as your coach,",
-            "i would say",
-            "i recommend",
-            "i suggest",
-            "correction:",
-            "feedback:",
-            "advice:",
-            "note:",
-        ]
-        text_lower = text.lower()
-        for pattern in intro_patterns:
-            if text_lower.startswith(pattern):
-                text = text[len(pattern):].strip()
-                text_lower = text.lower()
+    def _elapsed_min(self) -> float:
+        return (time.time() - self._session_start) / 60
 
-        # âœ… If response contains a colon (e.g. "Coach: Align your knees")
-        # take only what's after the colon
-        if ':' in text:
-            after_colon = text.split(':', 1)[1].strip()
-            if len(after_colon) > 5:   # make sure it's not empty
-                text = after_colon
+    def _session_stage(self) -> str:
+        e = self._elapsed_min()
+        if e < 5:
+            return "early"
+        elif e < 20:
+            return "mid"
+        else:
+            return "late"
 
-        # Take first sentence only
-        for sep in ['.', '!', '?', '\n', ' - ', 'â€”']:
-            if sep in text:
-                text = text.split(sep)[0].strip()
-                break
+    def _get_error_phrase(self, error: str) -> str:
+        phrases = FEEDBACK.get(error, [f"Watch your {error.replace('_', ' ')}!"])
+        idx     = self._error_phrase_idx.get(error, 0)
+        phrase  = phrases[idx % len(phrases)]
+        self._error_phrase_idx[error] = idx + 1
+        return phrase
 
-        # Hard word limit
-        words = text.split()
-        if len(words) > max_words:
-            text = ' '.join(words[:max_words])
-
-        return text.strip()
-
-    def _build_error_prompt(
-        self,
-        exercise: str,
-        error: str,
-        angles: Dict
-    ) -> str:
-        """Build coaching prompt for Phi3"""
-        angle_summary = ", ".join(
-            f"{k.replace('_', ' ')}: {v:.0f}Â°"
-            for k, v in angles.items()
-            if isinstance(v, (int, float))
-        )
-        return (
-            f"You are a strict but motivating fitness coach. "
-            f"Exercise: {exercise}. "
-            f"Problem: {error.replace('_', ' ')}. "
-            f"Angles: {angle_summary}. "
-            f"Give ONE short spoken correction (max 8 words). "
-            f"Direct, energetic, action verb first. "
-            f"Examples: 'Push knees out now' "
-            f"'Chest up, core tight' "
-            f"No intro. No explanation."
-        )
-
-    def _build_encouragement_prompt(
-        self,
-        exercise: str,
-        rep_count: int,
-        elapsed_min: float
-    ) -> str:
-        """Build encouragement prompt for Phi3"""
-        return (
-            f"You are a high-energy fitness coach. "
-            f"Write ONE short hype sentence (max 6 words). "
-            f"Examples: "
-            f"'Let's go, stay strong!' "
-            f"'Powerful reps, keep moving!' "
-            f"'You got this!' "
-            f"No intro."
-        )
-
-    # â”€â”€ Feedback logic â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    def _get_encouragement(self) -> str:
+        stage = self._session_stage()
+        if stage == "early":
+            pool = ENCOURAGEMENT_EARLY
+        elif stage == "mid":
+            pool = ENCOURAGEMENT_MID
+        else:
+            pool = ENCOURAGEMENT_LATE
+        idx = self._encouragement_idx % len(pool)
+        self._encouragement_idx += 1
+        return pool[idx]
 
     def _can_speak_error(self, error: str) -> bool:
-        """Check cooldown for this error"""
         now  = time.time()
         last = self._last_error_time.get(error, 0)
         return (now - last) >= self._error_cooldown
 
     def _is_busy(self) -> bool:
-        """Returns True if pending Ollama call OR TTS is actively speaking"""
         return self._pending or self.tts.is_speaking()
 
-    def _get_feedback_async(self, prompt: str, fallback: str):
-        """Fetch Phi3 response in background then speak"""
+    def _speak_async(self, error: str, exercise: str, fallback: str):
         def _worker():
             self._pending = True
-            response      = None
-
-            if self._ollama_available:
-                response = self._ask_phi3(prompt)
-
-            # âœ… Truncate to first sentence + max 12 words
-            message = self._truncate(response, max_words=12) if response else fallback
-
-            print(f"ðŸ”Š Speaking: {message}")
+            message = None
+            if self._ai_ready:
+                result_holder = [None]
+                def _ai_call():
+                    result_holder[0] = self._ask_ai(error, exercise)
+                ai_thread = threading.Thread(target=_ai_call, daemon=True)
+                ai_thread.start()
+                ai_thread.join(timeout=AI_TIMEOUT_SEC)
+                message = result_holder[0]
+                if message:
+                    print(f"🤖 AI response: {message}")
+                else:
+                    print(f"⏱  AI timeout/empty, using rule-based fallback")
+            if not message:
+                message = fallback
+            print(f"🔊 Speaking: {message}")
             self.tts.speak(message)
             self._total_feedbacks += 1
             self._pending = False
+        threading.Thread(target=_worker, daemon=True).start()
 
-        t = threading.Thread(target=_worker, daemon=True)
-        t.start()
-
-    # â”€â”€ Public API â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-    def process(
-        self,
-        exercise:  str,
-        errors:    List[str],
-        angles:    Dict,
-        rep_count: int
-    ):
-        """
-        Main method â€” call every frame from main loop
-        """
+    def process(self, exercise: str, errors: List[str], angles: Dict, rep_count: int):
         now        = time.time()
         time_since = now - self._last_encouragement
 
-        # Debug print every ~90 frames to avoid spam
         self._debug_counter += 1
         if self._debug_counter % 90 == 0:
+            ai_status = "ready" if self._ai_ready else ("loading" if self._ai_loading else "off")
             print(f"[COACH] errors={errors} | busy={self._is_busy()} | "
-                  f"encourage_in={max(0, self._encouragement_interval - time_since):.0f}s")
+                  f"encourage_in={max(0, self._encouragement_interval - time_since):.0f}s | "
+                  f"AI={ai_status}")
 
-        # â”€â”€ Error feedback â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         if errors and not self._is_busy():
             for error in errors:
-                time_since_error = now - self._last_error_time.get(error, 0)
-                can_speak = self._can_speak_error(error)
-                if self._debug_counter % 90 == 0:
-                    print(f"   â†’ error='{error}' | "
-                          f"cooldown_remaining={max(0, self._error_cooldown - time_since_error):.0f}s | "
-                          f"can_speak={can_speak}")
-                if can_speak:
+                if self._can_speak_error(error):
                     self._last_error_time[error] = now
-                    prompt   = self._build_error_prompt(exercise, error, angles)
-                    fallback = FALLBACK_ERRORS.get(
-                        error,
-                        f"Watch your {error.replace('_', ' ')}!"
-                    )
-                    print(f"âš ï¸  Error detected: {error} â†’ fetching feedback...")
-                    self._get_feedback_async(prompt, fallback)
+                    fallback = self._get_error_phrase(error)
+                    print(f"⚠️  Error: {error} -> generating feedback...")
+                    self._speak_async(error, exercise, fallback)
                     break
 
-        # â”€â”€ Encouragement every 60s â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         elif not errors and not self._is_busy():
             if time_since >= self._encouragement_interval:
                 self._last_encouragement = now
-                elapsed_min = (now - self._session_start) / 60
-                prompt   = self._build_encouragement_prompt(
-                    exercise, rep_count, elapsed_min)
-                fallback = FALLBACK_ENCOURAGEMENT[
-                    self._encouragement_idx % len(FALLBACK_ENCOURAGEMENT)
-                ]
-                self._encouragement_idx += 1
-                print(f"ðŸ’¬ Encouragement triggered â†’ fetching...")
-                self._get_feedback_async(prompt, fallback)
-
-    def speak_immediate(self, text: str):
-        """Speak immediately bypassing queue"""
-        self.tts.speak(text, priority=True)
+                message = self._get_encouragement()
+                print(f"💬 Encouragement triggered")
+                def _enc():
+                    self._pending = True
+                    self.tts.speak(message)
+                    self._total_feedbacks += 1
+                    self._pending = False
+                threading.Thread(target=_enc, daemon=True).start()
 
     def announce_rep(self, rep_count: int, exercise: str):
-        """
-        âœ… Announce rep milestones only if TTS is free.
-        Prevents rep announcements from blocking feedback.
-        """
-        milestones = [5, 10, 15, 20, 25, 30]
-        if rep_count in milestones and not self.tts.is_speaking():
-            self.tts.speak(f"{rep_count} reps! Keep going!")
+        if rep_count in REP_MILESTONES and rep_count != self._last_rep_milestone:
+            if not self.tts.is_speaking():
+                self._last_rep_milestone = rep_count
+                self.tts.speak(REP_MILESTONES[rep_count])
+
+    def speak_immediate(self, text: str):
+        self.tts.speak(text, priority=True)
 
     def announce_session_end(self):
-        """Announce end of session"""
-        self.tts.speak(
-            "Session complete. Great work today!",
-            priority=True
-        )
+        self.tts.speak("Session complete! Amazing work today!", priority=True)
 
     def get_stats(self) -> Dict:
-        elapsed = (time.time() - self._session_start) / 60
         return {
-            'total_feedbacks': self._total_feedbacks,
-            'session_minutes': round(elapsed, 1),
-            'ollama_used':     self._ollama_available
+            "total_feedbacks": self._total_feedbacks,
+            "session_minutes": round(self._elapsed_min(), 1),
+            "ollama_used":     self._ai_ready
         }
 
     def close(self):
-        print("ðŸ›‘ CoachingEngine fermÃ©")
         stats = self.get_stats()
-        print(f"   Feedbacks donnÃ©s : {stats['total_feedbacks']}")
-        print(f"   DurÃ©e session    : {stats['session_minutes']} min")
-
-
-# â”€â”€ Test â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-if __name__ == "__main__":
-    from tts_engine import TTSEngine
-
-    print("ðŸ§ª Test CoachingEngine")
-
-    tts   = TTSEngine()
-    coach = CoachingEngine(tts)
-
-    time.sleep(1)
-
-    print("Testing error feedback...")
-    coach.process(
-        exercise  = "squat",
-        errors    = ["knees_inward"],
-        angles    = {"avg_knee": 87.0, "avg_hip": 92.0},
-        rep_count = 5
-    )
-
-    time.sleep(6)
-
-    print("Testing rep milestone...")
-    coach.announce_rep(10, "squat")
-
-    time.sleep(4)
-
-    coach.close()
-    tts.stop()
-    print("âœ… Test terminÃ©")
+        print(f"   Feedbacks given  : {stats['total_feedbacks']}")
+        print(f"   Session duration : {stats['session_minutes']} min")
+        print(f"   AI used          : {stats['ollama_used']}")

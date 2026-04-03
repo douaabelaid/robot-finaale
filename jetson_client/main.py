@@ -14,6 +14,56 @@ import socket
 import threading
 import struct
 
+# ── COCO-17 part names (indices 0-16) ─────────────────────────────────────────
+_COCO_PARTS = [
+    'nose', 'left_eye', 'right_eye', 'left_ear', 'right_ear',
+    'left_shoulder', 'right_shoulder', 'left_elbow', 'right_elbow',
+    'left_wrist', 'right_wrist', 'left_hip', 'right_hip',
+    'left_knee', 'right_knee', 'left_ankle', 'right_ankle',
+]
+
+def _check_full_body(keypoints, conf_threshold: float = 0.3):
+    """
+    Returns (is_full_body, missing_parts, guidance_message).
+    keypoints: list of 17 dicts {'x': float, 'y': float, 'visibility': float}
+    """
+    if not keypoints or len(keypoints) < 17:
+        return False, ['body'], "Step into frame so I can see your full body"
+
+    missing = []
+    for i, kp in enumerate(keypoints):
+        vis = kp.get('visibility', 0.0) if isinstance(kp, dict) else 0.0
+        x   = kp.get('x', 0.0)         if isinstance(kp, dict) else 0.0
+        y   = kp.get('y', 0.0)         if isinstance(kp, dict) else 0.0
+        if vis < conf_threshold or x <= 0 or y <= 0:
+            missing.append(_COCO_PARTS[i])
+
+    if not missing:
+        return True, [], ''
+
+    # Derive guidance from which parts are missing
+    upper = {'nose', 'left_eye', 'right_eye', 'left_ear', 'right_ear',
+             'left_shoulder', 'right_shoulder'}
+    lower = {'left_ankle', 'right_ankle', 'left_knee', 'right_knee'}
+    left  = {'left_wrist', 'left_ankle', 'left_knee', 'left_shoulder', 'left_elbow', 'left_hip'}
+    right = {'right_wrist', 'right_ankle', 'right_knee', 'right_shoulder', 'right_elbow', 'right_hip'}
+
+    missing_set = set(missing)
+    if missing_set & upper:
+        guidance = "Step back – I can't see your head and shoulders"
+    elif missing_set & lower:
+        guidance = "Step back – show your full legs"
+    elif missing_set <= left:
+        guidance = "Move right a little"
+    elif missing_set <= right:
+        guidance = "Move left a little"
+    elif len(missing) > 4:
+        guidance = "Step back and centre yourself in the frame"
+    else:
+        guidance = "Please show your full body"
+
+    return False, missing, guidance
+
 # ── Path setup (works whether launched from jetson_client/ or repo root) ──────
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(_HERE))   # repo root
@@ -459,6 +509,8 @@ def main():
             print(f"   Feedbacks : {stats.get('total_feedbacks', '?')}")
         print("\n✅ Done!")
 
+# Body-guidance TTS throttle: [last_spoken_time]
+_body_guidance_ts = [0.0]
 
 if __name__ == '__main__':
     main()
