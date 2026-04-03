@@ -42,6 +42,44 @@ def get_local_ip() -> str:
         return "127.0.0.1"
 
 
+def print_qr_square(url: str):
+    """Print a square QR code in the terminal using Unicode block characters."""
+    if not _QRCODE_AVAILABLE:
+        print(f"   📱 Open: {url}")
+        return
+
+    qr = qrcode.QRCode(
+        version=None,
+        error_correction=qrcode.constants.ERROR_CORRECT_M,
+        box_size=1,
+        border=2,
+    )
+    qr.add_data(url)
+    qr.make(fit=True)
+    matrix = qr.get_matrix()   # list of lists of bool
+
+    # Print two rows per terminal line using upper/lower half-block characters
+    # ▀ = upper half filled, ▄ = lower half filled, █ = full, ' ' = empty
+    print()
+    for row_idx in range(0, len(matrix), 2):
+        top_row = matrix[row_idx]
+        bot_row = matrix[row_idx + 1] if row_idx + 1 < len(matrix) else [False] * len(top_row)
+        line = ""
+        for top, bot in zip(top_row, bot_row):
+            if top and bot:
+                line += "█"
+            elif top and not bot:
+                line += "▀"
+            elif not top and bot:
+                line += "▄"
+            else:
+                line += " "
+        print(f"  {line}")
+    print()
+    print(f"  📱 Scan above QR or open: {url}")
+    print()
+
+
 # ── AppState ───────────────────────────────────────────────────────────────────
 class AppState:
     """Thread-safe shared state between main loop and web interface."""
@@ -67,7 +105,7 @@ class AppState:
         self.tts_backend          = 'none'
         self.bt_connected         = False
         self.lcd_enabled          = False
-        self._lock                = threading.Lock()
+        self._lock = threading.Lock()
 
     def update(self, **kwargs):
         with self._lock:
@@ -78,6 +116,15 @@ class AppState:
                             self.session_errors_seen.append(e)
                 if hasattr(self, k):
                     setattr(self, k, v)
+
+    def reset_session(self):
+        with self._lock:
+            self.session_errors_seen = []
+            self.final_evaluation    = ''
+            self.reps                = 0
+            self.phase               = 'idle'
+            self.errors              = []
+            self.last_feedback       = ''
 
     def to_dict(self) -> dict:
         with self._lock:
@@ -101,336 +148,134 @@ class AppState:
                 'streaming':       self.streaming,
             }
 
-    def reset_session(self):
-        with self._lock:
-            self.reps                = 0
-            self.phase               = 'idle'
-            self.angles              = {}
-            self.errors              = []
-            self.last_feedback       = ''
-            self.session_start       = time.time()
-            self.session_active      = True
-            self.session_errors_seen = []
-            self.final_evaluation    = ''
 
-    def consume_command(self):
-        """Called by main loop – returns pending command then clears it."""
-        with self._lock:
-            cmd = self.pending_command
-            self.pending_command = None
-            return cmd
+# ── HTML templates (unchanged) ─────────────────────────────────────────────────
+_BASE_CSS = """<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'Segoe UI',sans-serif;background:#0f0f0f;color:#f0f0f0;padding:16px;max-width:480px;margin:0 auto}
+h1{font-size:1.4rem;margin-bottom:16px;color:#4ade80}
+.card{background:#1a1a1a;border-radius:12px;padding:16px;margin-bottom:12px}
+.card-label{font-size:.75rem;color:#888;text-transform:uppercase;letter-spacing:.08em;margin-bottom:8px}
+.big-number{font-size:5rem;font-weight:700;color:#4ade80;text-align:center;line-height:1}
+.phase-badge{display:inline-block;padding:4px 14px;border-radius:20px;background:#1e3a2f;color:#4ade80;font-size:.8rem;font-weight:600;margin-top:8px}
+.btn{display:block;width:100%;padding:14px;border:none;border-radius:10px;font-size:1rem;font-weight:600;cursor:pointer;text-align:center;text-decoration:none;margin-bottom:8px}
+.btn-green{background:#4ade80;color:#0f0f0f}
+.btn-blue{background:#3b82f6;color:#fff}
+.btn-gray{background:#2a2a2a;color:#f0f0f0}
+.btn-red{background:#ef4444;color:#fff}
+.btn-sm{padding:10px;font-size:.85rem}
+.controls-row{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+.stat-row{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
+.stat-item{background:#1a1a1a;border-radius:12px;padding:14px;text-align:center}
+.stat-val{font-size:2rem;font-weight:700;color:#4ade80}
+.stat-lbl{font-size:.75rem;color:#888;margin-top:4px}
+.feedback-box{background:#111;border-left:3px solid #4ade80;padding:10px 12px;border-radius:4px;font-size:.9rem;line-height:1.5}
+.error-tag{display:inline-block;background:#3f1111;color:#f87171;border-radius:6px;padding:3px 10px;margin:3px;font-size:.8rem}
+.eval-box{background:#111;padding:12px;border-radius:8px;font-size:.9rem;line-height:1.6;white-space:pre-wrap}
+.status-row{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid #222}
+.badge-on{background:#1e3a2f;color:#4ade80;padding:2px 10px;border-radius:10px;font-size:.8rem}
+.badge-off{background:#2a1a1a;color:#888;padding:2px 10px;border-radius:10px;font-size:.8rem}
+.qr-img{display:block;margin:0 auto 16px;border:8px solid #fff;border-radius:4px}
+</style>"""
 
-
-# ── Shared CSS injected into every page ───────────────────────────────────────
-_BASE_CSS = """
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<style>
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    background: #111; color: #eee;
-    font-family: 'Segoe UI', Arial, sans-serif;
-    display: flex; flex-direction: column;
-    align-items: center; min-height: 100vh; padding: 20px;
-  }
-  h1 { color: #00ff88; font-size: 2em; margin-bottom: 10px; text-align: center; }
-  h2 { color: #aaa; font-size: 1.2em; margin-bottom: 20px; text-align: center; }
-  .btn {
-    display: block; width: 100%; max-width: 360px;
-    padding: 18px; margin: 10px auto;
-    background: #00ff88; color: #111;
-    border: none; border-radius: 14px;
-    font-size: 1.3em; font-weight: bold;
-    cursor: pointer; text-decoration: none; text-align: center;
-  }
-  .btn:hover { background: #00cc70; }
-  .btn-red  { background: #ff4444; color: #fff; }
-  .btn-red:hover  { background: #cc0000; }
-  .btn-gray { background: #333; color: #eee; }
-  .btn-gray:hover { background: #444; }
-  .btn-blue { background: #0066ff; color: #fff; }
-  .btn-blue:hover { background: #0044cc; }
-  .btn-sm   { font-size: 1em; padding: 12px; }
-  .card {
-    background: #1c1c1c; border-radius: 16px;
-    padding: 18px; margin: 10px 0;
-    width: 100%; max-width: 420px;
-  }
-  .card-label { color: #888; font-size: 0.8em; text-transform: uppercase;
-                letter-spacing: 1px; margin-bottom: 8px; }
-  .big-number { font-size: 4em; font-weight: bold; color: #00ff88;
-                text-align: center; line-height: 1; }
-  .phase-badge {
-    display: inline-block; padding: 4px 14px;
-    border-radius: 20px; font-size: 0.85em; font-weight: bold;
-    background: #333; color: #ffaa00; margin-top: 6px;
-  }
-  .error-tag {
-    display: inline-block; background: #ff4444; color: #fff;
-    border-radius: 8px; padding: 3px 10px;
-    font-size: 0.8em; margin: 3px 2px;
-  }
-  .feedback-box {
-    background: #222; border-left: 4px solid #00ff88;
-    padding: 10px 14px; border-radius: 8px;
-    font-size: 1em; color: #ccc; min-height: 40px;
-  }
-  .eval-box {
-    background: #1a2a1a; border-left: 4px solid #00ff88;
-    padding: 12px 16px; border-radius: 10px;
-    color: #ddd; font-size: 1em; line-height: 1.5;
-  }
-  .stat-row   { display: flex; gap: 16px; justify-content: center; flex-wrap: wrap; }
-  .stat-item  { background: #1c1c1c; border-radius: 14px; padding: 18px 28px;
-                text-align: center; min-width: 110px; }
-  .stat-val   { font-size: 2.2em; font-weight: bold; color: #00ff88; }
-  .stat-lbl   { color: #888; font-size: 0.8em; margin-top: 4px; }
-  .controls-row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
-  .status-row { display: flex; justify-content: space-between; padding: 8px 0;
-                border-bottom: 1px solid #2a2a2a; }
-  .status-row:last-child { border-bottom: none; }
-  .badge-on  { color: #00ff88; font-weight: bold; }
-  .badge-off { color: #666; }
-  .live-dot  { display: inline-block; width: 10px; height: 10px;
-               border-radius: 50%; background: #ff4444; margin-right: 6px; }
-  .live-dot.on { background: #00ff88; animation: pulse 1.2s infinite; }
-  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
-  .qr-img { max-width: 220px; border-radius: 12px; background: #fff;
-            padding: 10px; margin: 16px auto; display: block; }
-  .url-box { background: #1c1c1c; border-radius: 10px; padding: 10px 16px;
-             color: #00ff88; font-size: 0.95em; text-align: center;
-             word-break: break-all; margin: 8px auto; max-width: 360px; }
-  .angle-row { display: flex; justify-content: space-between;
-               padding: 6px 0; border-bottom: 1px solid #222; }
-  .angle-row:last-child { border-bottom: none; }
-  .angle-val { font-size: 1.1em; font-weight: bold; color: #00aaff; }
-</style>
-"""
-
-# ── Landing page ───────────────────────────────────────────────────────────────
 _LANDING_HTML = (
-    "<!DOCTYPE html><html><head><title>🏋️ Fitness Coach</title>"
+    "<!DOCTYPE html><html><head><title>FitnessCoach</title>"
     + _BASE_CSS
     + """</head><body>
-  <h1>🏋️ Fitness Coach</h1>
-  <h2>AI-powered exercise tracking</h2>
-  {% if url %}
-  <div class="url-box">{{ url }}</div>
-  {% endif %}
-  {% if qr_available and url %}
-  <img class="qr-img" src="/qr" alt="QR Code">
-  <p style="color:#555;font-size:0.8em;text-align:center;margin-bottom:16px;">
-    Scan with another device
-  </p>
-  {% endif %}
-  <form action="/lockin" method="post">
-    <button class="btn" type="submit">🚀 Start Session</button>
-  </form>
-  <a href="/status" class="btn btn-gray">⚙️ System Status</a>
-</body></html>"""
-)
-
-# ── Exercise picker ────────────────────────────────────────────────────────────
-_EXERCISE_HTML = (
-    "<!DOCTYPE html><html><head><title>Choose Exercise</title>"
-    + _BASE_CSS
-    + """</head><body>
-  <h1>Choose Exercise</h1>
-  <h2>What are you training today?</h2>
-  <form action="/exercise" method="post">
-    <button class="btn" name="exercise" value="squat" type="submit">🦵 Squat</button>
-    <button class="btn btn-blue" name="exercise" value="pushup" type="submit">💪 Push-up</button>
-  </form>
-  <a href="/" class="btn btn-gray" style="margin-top:20px;">← Back</a>
-</body></html>"""
-)
-
-# ── Live session dashboard ─────────────────────────────────────────────────────
-_SESSION_HTML = (
-    "<!DOCTYPE html><html><head><title>Live Session</title>"
-    + _BASE_CSS
-    + """</head><body>
-  <!-- Header bar -->
-  <div style="display:flex;align-items:center;justify-content:space-between;
-              width:100%;max-width:420px;margin-bottom:8px;">
-    <h1 style="margin:0;font-size:1.4em;" id="exercise-title">SQUAT</h1>
-    <span style="font-size:0.85em;">
-      <span class="live-dot" id="live-dot"></span>
-      <span id="live-label" style="color:#888;">Connecting…</span>
-    </span>
+  <h1>🏋️ FitnessCoach</h1>
+  <div class="card" style="text-align:center">
+    {% if qr_available %}
+    <img src="/qr.png" class="qr-img" width="200" height="200" alt="QR Code">
+    {% endif %}
+    <div style="font-size:.85rem;color:#888;margin-bottom:16px">{{ url }}</div>
   </div>
+  <form action="/lockin" method="post">
+    <button class="btn btn-green" type="submit">🚀 Start Session</button>
+  </form>
+  <a href="/status" class="btn btn-gray" style="margin-top:8px">⚙️ System Status</a>
+</body></html>"""
+)
 
-  <!-- Rep counter + phase -->
-  <div class="card" style="text-align:center;">
-    <div class="card-label">Repetitions</div>
+_EXERCISE_HTML = """<!DOCTYPE html><html><head><title>Choose Exercise</title>""" + _BASE_CSS + """</head><body>
+  <h1>Choose Exercise</h1>
+  <form action="/exercise" method="post">
+    <button class="btn btn-green" name="exercise" value="squat" type="submit">🏋️ Squat</button>
+    <button class="btn btn-blue"  name="exercise" value="pushup" type="submit">💪 Push-up</button>
+  </form>
+</body></html>"""
+
+_SESSION_HTML = """<!DOCTYPE html><html><head><title>Live Session</title>""" + _BASE_CSS + """
+<script>
+async function fetchState(){
+  try{
+    const r=await fetch('/api/state');
+    const d=await r.json();
+    document.getElementById('reps').textContent=d.reps??0;
+    document.getElementById('phase-badge').textContent=(d.phase||'idle').toUpperCase();
+    document.getElementById('feedback').textContent=d.last_feedback||'Ready — start your exercise!';
+    const al=document.getElementById('angles-list');
+    if(d.angles&&Object.keys(d.angles).length){
+      al.innerHTML=Object.entries(d.angles).map(([k,v])=>`<div style="display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px solid #222"><span style="color:#aaa">${k.replace('_',' ')}</span><span style="color:#4ade80;font-weight:600">${v}°</span></div>`).join('');
+    }
+    const el=document.getElementById('errors-list');
+    if(d.errors&&d.errors.length){
+      el.innerHTML=d.errors.map(e=>`<span class="error-tag">${e.replace(/_/g,' ').toUpperCase()}</span>`).join('');
+    }else{el.innerHTML='<span style="color:#555">None</span>';}
+  }catch(e){}
+}
+async function sendCommand(cmd){
+  await fetch('/api/command',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command:cmd})});
+}
+async function endSession(){
+  const r=await fetch('/api/end_session',{method:'POST'});
+  const d=await r.json();
+  window.location.href='/summary?reps='+d.reps+'&duration='+d.duration+'&eval='+encodeURIComponent(d.evaluation||'');
+}
+setInterval(fetchState,800);
+fetchState();
+</script>
+</head><body>
+  <h1>Live Session 🔴</h1>
+  <div class="card" style="text-align:center">
+    <div class="card-label">Reps</div>
     <div class="big-number" id="reps">0</div>
     <span class="phase-badge" id="phase-badge">IDLE</span>
   </div>
-
-  <!-- Angles -->
   <div class="card" id="angles-card">
     <div class="card-label">Joint Angles</div>
-    <div id="angles-list"><span style="color:#555">Waiting for pose…</span></div>
+    <div id="angles-list"><span style="color:#555">Waiting for pose...</span></div>
   </div>
-
-  <!-- Coach feedback -->
   <div class="card">
     <div class="card-label">Coach Says</div>
     <div class="feedback-box" id="feedback">Ready — start your exercise!</div>
   </div>
-
-  <!-- Active errors -->
   <div class="card">
     <div class="card-label">Active Errors</div>
     <div id="errors-list"><span style="color:#555">None detected</span></div>
   </div>
-
-  <!-- Session timer + FPS -->
-  <div class="card">
-    <div class="card-label">Session Info</div>
-    <div class="status-row"><span>Elapsed</span><span id="elapsed">0:00</span></div>
-    <div class="status-row"><span>FPS</span><span id="fps">—</span></div>
-    <div class="status-row"><span>People in frame</span><span id="detections">—</span></div>
-  </div>
-
-  <!-- Controls -->
   <div class="card">
     <div class="card-label">Controls</div>
     <div class="controls-row">
-      <button class="btn btn-gray btn-sm" onclick="sendCommand('reset')">↺ Reset</button>
-      <button class="btn btn-blue btn-sm" onclick="sendCommand('switch_exercise')">⇄ Switch</button>
+      <button class="btn btn-gray btn-sm" onclick="sendCommand('reset')">↺ Reset Reps</button>
+      <button class="btn btn-blue btn-sm" onclick="sendCommand('switch_exercise')">⇄ Switch Exercise</button>
       <button class="btn btn-gray btn-sm" onclick="sendCommand('unlock')">🔓 Unlock</button>
     </div>
   </div>
-
-  <button class="btn btn-red" id="end-btn" onclick="endSession()" style="margin-top:16px;">
-    ⏹ End Session
-  </button>
-
-<script>
-  const ANGLE_LABELS = {
-    avg_knee:  'Knee avg',
-    avg_elbow: 'Elbow avg',
-    left_hip:  'Hip L',
-    right_hip: 'Hip R',
-    back:      'Back',
-  };
-
-  function fmtTime(s) {
-    const m = Math.floor(s / 60);
-    return m + ':' + String(Math.floor(s % 60)).padStart(2, '0');
-  }
-
-  function sendCommand(cmd) {
-    fetch('/api/command', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({command: cmd})
-    });
-  }
-
-  function endSession() {
-    document.getElementById('end-btn').disabled = true;
-    fetch('/api/end_session', {method: 'POST'})
-      .then(r => r.json())
-      .then(d => { window.location.href = '/summary'; })
-      .catch(() => { window.location.href = '/summary'; });
-  }
-
-  function poll() {
-    fetch('/api/state')
-      .then(r => r.json())
-      .then(d => {
-        // Rep counter
-        document.getElementById('reps').textContent = d.reps;
-
-        // Exercise title
-        document.getElementById('exercise-title').textContent =
-          (d.exercise || 'squat').toUpperCase();
-
-        // Phase badge
-        const badge = document.getElementById('phase-badge');
-        badge.textContent = (d.phase || 'idle').toUpperCase();
-        badge.style.color = ['top','ascending'].includes(d.phase) ? '#00ff88' : '#ffaa00';
-
-        // Live indicator
-        const dot   = document.getElementById('live-dot');
-        const label = document.getElementById('live-label');
-        if (d.streaming) {
-          dot.classList.add('on');
-          label.textContent = 'LIVE';
-          label.style.color = '#00ff88';
-        } else {
-          dot.classList.remove('on');
-          label.textContent = 'No stream';
-          label.style.color = '#888';
-        }
-
-        // Angles
-        const angleDiv = document.getElementById('angles-list');
-        const entries  = Object.entries(d.angles || {});
-        if (entries.length) {
-          angleDiv.innerHTML = entries.map(([k, v]) =>
-            `<div class="angle-row">
-               <span>${ANGLE_LABELS[k] || k}</span>
-               <span class="angle-val">${v.toFixed(0)}°</span>
-             </div>`
-          ).join('');
-        } else {
-          angleDiv.innerHTML = '<span style="color:#555">Waiting for pose…</span>';
-        }
-
-        // Feedback
-        if (d.last_feedback)
-          document.getElementById('feedback').textContent = d.last_feedback;
-
-        // Errors
-        const errDiv = document.getElementById('errors-list');
-        if (d.errors && d.errors.length) {
-          errDiv.innerHTML = d.errors.map(e =>
-            `<span class="error-tag">${e.replace(/_/g,' ').toUpperCase()}</span>`
-          ).join('');
-        } else {
-          errDiv.innerHTML = '<span style="color:#555">None detected</span>';
-        }
-
-        // Session info
-        document.getElementById('elapsed').textContent    = fmtTime(d.session_elapsed || 0);
-        document.getElementById('fps').textContent        = d.fps || '—';
-        document.getElementById('detections').textContent = d.num_detections ?? '—';
-      })
-      .catch(() => {});
-  }
-
-  // Poll every 800 ms
-  poll();
-  setInterval(poll, 800);
-</script>
+  <button class="btn btn-red" id="end-btn" onclick="endSession()" style="margin-top:16px;">⏹ End Session</button>
 </body></html>"""
-)
 
-# ── Session summary ────────────────────────────────────────────────────────────
 _SUMMARY_HTML = (
     "<!DOCTYPE html><html><head><title>Session Summary</title>"
     + _BASE_CSS
     + """</head><body>
   <h1>Session Complete! 🎉</h1>
-  <div class="stat-row" style="margin:20px 0;">
-    <div class="stat-item">
-      <div class="stat-val">{{ reps }}</div>
-      <div class="stat-lbl">Reps</div>
-    </div>
-    <div class="stat-item">
-      <div class="stat-val">{{ duration }}</div>
-      <div class="stat-lbl">Duration</div>
-    </div>
-    <div class="stat-item">
-      <div class="stat-val">{{ exercise.upper() }}</div>
-      <div class="stat-lbl">Exercise</div>
-    </div>
+  <div class="stat-row">
+    <div class="stat-item"><div class="stat-val">{{ reps }}</div><div class="stat-lbl">Reps</div></div>
+    <div class="stat-item"><div class="stat-val">{{ duration }}</div><div class="stat-lbl">Duration</div></div>
   </div>
   {% if errors %}
   <div class="card">
-    <div class="card-label">Errors Detected During Session</div>
+    <div class="card-label">Errors Detected</div>
     {% for e in errors %}
     <span class="error-tag">{{ e.replace('_',' ').upper() }}</span>
     {% endfor %}
@@ -444,7 +289,6 @@ _SUMMARY_HTML = (
 </body></html>"""
 )
 
-# ── System status page ─────────────────────────────────────────────────────────
 _STATUS_HTML = (
     "<!DOCTYPE html><html><head><title>System Status</title>"
     + _BASE_CSS
@@ -452,49 +296,38 @@ _STATUS_HTML = (
   <h1>⚙️ System Status</h1>
   <div class="card">
     <div class="card-label">Hardware</div>
-    <div class="status-row">
-      <span>TTS Backend</span>
-      <span class="badge-on">{{ tts }}</span>
+    <div class="status-row"><span>TTS Backend</span><span class="badge-on">{{ tts }}</span></div>
+    <div class="status-row"><span>Bluetooth Audio</span>
+      {% if bt %}<span class="badge-on">Connected</span>{% else %}<span class="badge-off">Off</span>{% endif %}
     </div>
-    <div class="status-row">
-      <span>Bluetooth Audio</span>
-      {% if bt %}<span class="badge-on">Connected</span>
-      {% else %}<span class="badge-off">Off</span>{% endif %}
-    </div>
-    <div class="status-row">
-      <span>LCD Display</span>
-      {% if lcd %}<span class="badge-on">Enabled</span>
-      {% else %}<span class="badge-off">Off</span>{% endif %}
+    <div class="status-row"><span>LCD Display</span>
+      {% if lcd %}<span class="badge-on">Enabled</span>{% else %}<span class="badge-off">Off</span>{% endif %}
     </div>
   </div>
   <div class="card">
     <div class="card-label">Session</div>
-    <div class="status-row">
-      <span>Active</span>
-      {% if active %}<span class="badge-on">Yes</span>
-      {% else %}<span class="badge-off">No</span>{% endif %}
+    <div class="status-row"><span>Active</span>
+      {% if active %}<span class="badge-on">Yes</span>{% else %}<span class="badge-off">No</span>{% endif %}
     </div>
-    <div class="status-row"><span>Exercise</span><span>{{ exercise.upper() }}</span></div>
+    <div class="status-row"><span>Exercise</span><span>{{ exercise }}</span></div>
     <div class="status-row"><span>Reps</span><span>{{ reps }}</span></div>
   </div>
-  <a href="/" class="btn btn-gray" style="margin-top:20px;">← Back</a>
+  <a href="/" class="btn btn-gray" style="margin-top:16px;">← Back</a>
 </body></html>"""
 )
 
 
 # ── WebInterface ───────────────────────────────────────────────────────────────
 class WebInterface:
-    """Runs a Flask web server in a background daemon thread on port 8080."""
+    """Runs Flask web server in a background daemon thread."""
 
     def __init__(self, app_state: AppState, person_tracker=None,
-                 biomechanics=None, pc_server_url: str = None, port: int = 8080):
+                 biomechanics=None, pc_server_url: str = None):
         global PC_SERVER_URL
         self.app_state      = app_state
         self.person_tracker = person_tracker
         self.biomechanics   = biomechanics
-        self.port           = port
         self._url           = ""
-        self._summary_data  = {}   # populated by /api/end_session
         if pc_server_url:
             PC_SERVER_URL = pc_server_url
 
@@ -512,35 +345,37 @@ class WebInterface:
         app   = self.flask_app
         state = self.app_state
 
-        # ── Pages ──────────────────────────────────────────────────────────────
-
         @app.route('/')
         def landing():
             return render_template_string(
                 _LANDING_HTML,
                 qr_available=_QRCODE_AVAILABLE,
-                url=self._url,
+                url=self._url
             )
+
+        @app.route('/qr.png')
+        def qr_png():
+            """Serve the QR code as a PNG image for the web landing page."""
+            if not _QRCODE_AVAILABLE:
+                return Response(status=404)
+            img_io = io.BytesIO()
+            qr = qrcode.make(self._url)
+            qr.save(img_io, 'PNG')
+            img_io.seek(0)
+            return Response(img_io, mimetype='image/png')
 
         @app.route('/lockin', methods=['POST'])
         def lockin():
-            state.update(locked=True)
+            state.update(locked=True, session_start=time.time())
             state.reset_session()
-            state.update(pending_command='lock')
             return redirect(url_for('exercise'))
 
         @app.route('/exercise', methods=['GET', 'POST'])
         def exercise():
             if request.method == 'POST':
                 ex = request.form.get('exercise', 'squat')
-                state.update(
-                    exercise=ex,
-                    reps=0,
-                    phase='idle',
-                    session_start=time.time(),
-                    session_active=True,
-                    pending_command=ex,       # tells main loop to switch exercise
-                )
+                state.update(exercise=ex, reps=0, phase='idle',
+                             session_start=time.time(), session_active=True)
                 return redirect(url_for('session'))
             return _EXERCISE_HTML
 
@@ -550,14 +385,16 @@ class WebInterface:
 
         @app.route('/summary')
         def summary():
-            d = self._summary_data
+            reps     = request.args.get('reps', '0')
+            duration = request.args.get('duration', '0s')
+            evaluation = request.args.get('eval', 'Great session!')
+            errors   = list(state.session_errors_seen)
             return render_template_string(
                 _SUMMARY_HTML,
-                reps=d.get('reps', 0),
-                duration=d.get('duration', '—'),
-                exercise=d.get('exercise', 'squat'),
-                errors=d.get('errors', []),
-                evaluation=d.get('evaluation', 'Great work!'),
+                reps=reps,
+                duration=duration,
+                errors=errors,
+                evaluation=evaluation,
             )
 
         @app.route('/status')
@@ -572,20 +409,6 @@ class WebInterface:
                 exercise=d['exercise'],
                 reps=d['reps'],
             )
-
-        # ── QR code image ──────────────────────────────────────────────────────
-
-        @app.route('/qr')
-        def qr_code():
-            if not _QRCODE_AVAILABLE or not self._url:
-                return Response(status=204)
-            img     = qrcode.make(self._url)
-            buf     = io.BytesIO()
-            img.save(buf, format='PNG')
-            buf.seek(0)
-            return Response(buf.read(), mimetype='image/png')
-
-        # ── REST API ───────────────────────────────────────────────────────────
 
         @app.route('/api/state')
         def api_state():
@@ -619,65 +442,53 @@ class WebInterface:
 
             mins = elapsed // 60
             secs = elapsed % 60
-            duration_str = f"{mins}:{secs:02d}"
+            duration_str = f"{mins}m {secs}s"
 
-            # Try to get an AI evaluation from the PC coaching server
-            evaluation = f"Great session! {reps} reps of {exercise} completed."
+            evaluation = f"Great session! {reps} reps of {exercise} completed in {duration_str}. Keep it up!"
             try:
-                resp = _requests.post(
+                r = _requests.post(
                     f"{PC_SERVER_URL}/evaluate",
-                    json={'exercise': exercise, 'reps': reps,
-                          'errors': errors, 'duration_sec': elapsed},
+                    json={
+                        'exercise': exercise,
+                        'reps':     reps,
+                        'duration': elapsed,
+                        'errors':   errors,
+                    },
                     timeout=5,
                 )
-                if resp.ok:
-                    evaluation = resp.json().get('evaluation', evaluation)
+                if r.ok:
+                    evaluation = r.json().get('evaluation', evaluation)
             except Exception:
-                pass  # fallback to default message
+                pass
 
-            state.update(
-                session_active=False,
-                final_evaluation=evaluation,
-                pending_command='unlock',
-            )
-
-            self._summary_data = {
+            state.update(session_active=False, final_evaluation=evaluation)
+            return jsonify({
+                'ok':         True,
                 'reps':       reps,
                 'duration':   duration_str,
-                'exercise':   exercise,
-                'errors':     errors,
                 'evaluation': evaluation,
-            }
-            return jsonify({'ok': True, 'summary': self._summary_data})
+            })
 
-    # ── Lifecycle ──────────────────────────────────────────────────────────────
+    # ── Start ──────────────────────────────────────────────────────────────────
+    def start(self, port: int = 8080):
+        ip         = get_local_ip()
+        self._url  = f"http://{ip}:{port}"
 
-    def start(self, port: int = None) -> str:
-        """Start Flask in a background daemon thread. Returns the dashboard URL."""
-        if port:
-            self.port = port
-        ip        = get_local_ip()
-        self._url = f"http://{ip}:{self.port}"
+        # ── Print square QR code in terminal ──────────────────────────────────
+        print("=" * 50)
+        print("  📱 SCAN QR CODE TO OPEN DASHBOARD")
+        print("=" * 50)
+        print_qr_square(self._url)
+        print("=" * 50)
 
         t = threading.Thread(
             target=lambda: self.flask_app.run(
-                host='0.0.0.0',
-                port=self.port,
-                debug=False,
-                use_reloader=False,
-                threaded=True,
+                host='0.0.0.0', port=port, debug=False, use_reloader=False
             ),
             daemon=True,
         )
         t.start()
+        print(f"✅ Web dashboard running at {self._url}")
 
-        print(f"🌐 Web dashboard → {self._url}")
-        if _QRCODE_AVAILABLE:
-            print(f"   Scan QR at {self._url}/qr  (or open URL on phone)")
-        else:
-            print(f"   Install qrcode for QR: pip install qrcode[pil]")
+    def get_url(self) -> str:
         return self._url
-
-    def stop(self):
-        """No-op – daemon thread dies with the process."""
-        pass
