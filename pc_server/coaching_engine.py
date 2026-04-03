@@ -13,7 +13,7 @@ import random
 from flask import Flask, request, jsonify
 import requests as _requests
 
-app   = Flask(__name__, template_folder='templates', static_folder='static')
+app   = Flask(__name__, template_folder='templates')
 
 # ── Shared session state (thread-safe) ───────────────────────────────────────
 state_lock    = threading.Lock()
