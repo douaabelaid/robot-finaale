@@ -3,7 +3,7 @@ PC SERVER - coaching_engine.py
 Flask + Ollama + Phi3
 Receives requests from Jetson, returns corrections.
 Run this on your PC: python run_server.py
-Date: 2025 (Optimized + Web Dashboard)
+Date: 2025 (API only - web dashboard runs on Jetson)
 """
 
 import threading
@@ -13,8 +13,7 @@ import random
 from flask import Flask, request, jsonify
 import requests as _requests
 
-app   = Flask(__name__, template_folder='templates')
-
+app   = Flask(__name__)
 # ── Shared session state (thread-safe) ───────────────────────────────────────
 state_lock    = threading.Lock()
 session_state = {
@@ -158,31 +157,7 @@ def encourage():
     with state_lock:
         session_state['exercise']  = exercise
         session_state['rep_count'] = rep_count
-        session_state['errors']    = []
     _log_feedback('encouragement', message)
-
-    print(f"[ENCOURAGE] → {message}")
-    return jsonify({'correction': message})
-
-@app.route('/evaluate', methods=['POST'])
-def evaluate():
-    data     = request.json
-    exercise = data.get('exercise', 'squat')
-    reps     = data.get('total_reps', 0)
-    errors   = data.get('errors', [])
-    duration = data.get('duration_minutes', 0)
-
-    prompt = (
-        f"You are a fitness coach. Give a short session evaluation. "
-        f"Exercise: {exercise}. Reps: {reps}. "
-        f"Duration: {duration:.1f} minutes. "
-        f"Errors detected: {errors}. "
-        f"Write 2 sentences max. Be encouraging."
-    )
-    response = _ask_phi3(prompt)
-    message  = _truncate(response, 20) if response else \
-        f"Great session! {reps} reps completed. Keep it up!"
-
-    _log_feedback('evaluation', message)
-    print(f"[EVALUATE] → {message}")
-    return jsonify({'evaluation': message})
+    
+    print(f"[ENCOURAGE] rep={{rep_count}} → {{message}}")
+    return jsonify({'encouragement': message})

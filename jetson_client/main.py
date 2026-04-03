@@ -14,6 +14,12 @@ import socket
 import threading
 import struct
 
+try:
+    from web_interface import WebInterface, AppState
+    _WEB_AVAILABLE = True
+except ImportError:
+    _WEB_AVAILABLE = False
+
 # Make imports work whether running from jetson_client/ or from repo root
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(_HERE))   # repo root
@@ -172,7 +178,12 @@ def load_config(path: str) -> dict:
             'pushup': {'min_elbow_angle': 70, 'max_elbow_angle': 160},
         },
     }
-
+app_state = AppState()
+web = None
+if _WEB_AVAILABLE and config.get('web', {}).get('enabled', True):
+    port = config.get('web', {}).get('port', 8080)
+    web  = WebInterface(app_state, port=port)
+    web.start()
 
 # ── HUD drawing ────────────────────────────────────────────────────────────────
 def draw_hud(frame, analysis, exercise, tracker_status, fps,
