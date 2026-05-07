@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""
+AUDIO DEBUG TOOL for robot-gym TTS system
+
+This script performs comprehensive audio system diagnostics
+to identify and resolve TTS playback issues on Jetson Nano.
+
+Usage: python test_audio_debug.py
+"""
+
+import subprocess
+import os
+import time
+import sys
+
+def run_command(cmd, description, timeout=5):
+    """Run a command and return success status with output."""
+    print(f"🔍 {description}...")
+    try:
+        # Clean environment (same fix as TTS engine)
+        clean_env = os.environ.copy()
+        if 'LD_PRELOAD' in clean_env:
+            del clean_env['LD_PRELOAD']
+            print("  ➜ Cleaned LD_PRELOAD from environment")
+            
+        result = subprocess.run(cmd, env=clean_env, capture_output=True, 
+                              text=True, timeout=timeout)
+        
+        if result.returncode == 0:
+            print(f"  ✅ SUCCESS")
+            if result.stdout.strip():
+                # Show first few lines of output
+                lines = result.stdout.strip().split('\n')[:3]
+                for line in lines:
+                    print(f"  │ {line}")
+            return True
+        else:
+            print(f"  ❌ FAILED (exit code {result.returncode})")
+            if result.stderr.strip():
+                print(f"  │ Error: {result.stderr.strip()[:100]}")
+            return False
+            
+    except subprocess.TimeoutExpired:
+        print(f"  ⏱️  TIMEOUT ({timeout}s)")
+        return False
+    except FileNotFoundError:
+        print(f"  ❌ COMMAND NOT FOUND")
+        return False
+    except Exception as e:
+        print(f"  ❌ ERROR: {e}")
+        return False
+
+def main():
+    print("🔊 ROBOT-GYM AUDIO DEBUG TOOL")
+    print("=" * 50)
+    
+    # Step 1: Check audio files
+    audio_dirs = ["/home/pfe/tts_audio", "./tts_audio", "tts_audio"]
+    audio_dir = None
+    
+    for dir_path in audio_dirs:
+        if os.path.exists(dir_path) and os.path.isdir(dir_path):
+            wav_files = [f for f in os.listdir(dir_path) if f.endswith('.wav')]
+            if wav_files:
+                audio_dir = os.path.abspath(dir_path)
+                print(f"✅ Found audio directory: {audio_dir}")
+                print(f"  │ Contains {len(wav_files)} .wav files")
+                break
+    
+    if not audio_dir:
+        print("❌ No audio directory found!")
+        return 1
+        
+    # Test file
+    test_file = os.path.join(audio_dir, "system_ready.wav")
+    if not os.path.exists(test_file):
+        test_file = os.path.join(audio_dir, os.listdir(audio_dir)[0])  # First .wav file
+        
+    print(f"🎵 Test file: {os.path.basename(test_file)}")
+    print(f"  │ Size: {os.path.getsize(test_file)} bytes")
+    
+    # Step 2: System audio check
+    print("\n🔧 SYSTEM AUDIO STATUS")
+    print("-" * 30)
+    
+    run_command(['pactl', '--version'], "PulseAudio version")
+    run_command(['aplay', '--version'], "ALSA version")
+    
+    # Step 3: Audio devices
+    print("\n🎧 AUDIO DEVICES")
+    print("-" * 20)
+    
+    run_command(['pactl', 'list', 'short', 'sinks'], "PulseAudio sinks")
+    run_command(['aplay', '-l'], "ALSA devices")
+    
+    # Step 4: Kill competing processes
+    print("\n🔄 AUDIO PROCESS CLEANUP")
+    print("-" * 30)
+    
+    processes = ['paplay', 'aplay', 'pulseaudio', 'speech-dispatcher']
+    for process in processes:
+        run_command(['pkill', '-f', process], f"Kill {process} processes", timeout=2)
+        
+    time.sleep(1)  # Brief pause
+    
+    # Step 5: Restart PulseAudio
+    print("\n🔄 PULSEAUDIO RESTART")
+    print("-" * 25)
+    
+    run_command(['pulseaudio', '-k'], "Kill PulseAudio daemon")
+    time.sleep(1)
+    run_command(['pulseaudio', '--start'], "Start PulseAudio daemon")
+    time.sleep(1)
+    
+    # Step 6: Configure audio
+    hdmi_sink = 'alsa_output.platform-70030000.hda.hdmi-stereo'
+    print(f"\n🔧 CONFIGURE HDMI AUDIO")
+    print("-" * 30)
+    
+    commands = [
+        (['pactl', 'set-default-sink', hdmi_sink], "Set default sink"),
+        (['pactl', 'set-sink-mute', hdmi_sink, '0'], "Unmute"),
+        (['pactl', 'set-sink-volume', hdmi_sink, '80%'], "Set volume"),
+        (['pactl', 'suspend-sink', hdmi_sink, '0'], "Activate sink"),
+    ]
+    
+    for cmd, desc in commands:
+        run_command(cmd, desc, timeout=3)
+        time.sleep(0.2)
+        
+    # Step 7: Audio playback tests
+    print(f"\n🎵 AUDIO PLAYBACK TESTS")
+    print("-" * 30)
+    
+    # Test methods
+    methods = [
+        (['paplay', test_file], "paplay (PulseAudio)", 8),
+        (['paplay', test_file], "paplay with PULSE_SINK", 8, {'PULSE_SINK': hdmi_sink}),
+        (['aplay', test_file], "aplay (ALSA default)", 8),
+        (['aplay', '-D', 'hw:0,3', test_file], "aplay HDMI hw:0,3", 8),
+        (['aplay', '-D', 'plughw:0,3', test_file], "aplay HDMI plughw:0,3", 8),
+    ]
+    
+    success_count = 0
+    for i, method_data in enumerate(methods, 1):
+        cmd = method_data[0]
+        desc = method_data[1] 
+        timeout = method_data[2]
+        env_vars = method_data[3] if len(method_data) > 3 else {}
+        
+        print(f"Method {i}: {desc}")
+        
+        try:
+            clean_env = os.environ.copy()
+            if 'LD_PRELOAD' in clean_env:
+                del clean_env['LD_PRELOAD']
+            clean_env.update(env_vars)
+            
+            result = subprocess.run(cmd, env=clean_env, capture_output=True, 
+                                  text=True, timeout=timeout)
+            
+            if result.returncode == 0:
+                print(f"  ✅ SUCCESS - Audio should have played")
+                success_count += 1
+            else:
+                print(f"  ❌ FAILED (exit {result.returncode})")
+                if result.stderr:
+                    print(f"  │ Error: {result.stderr.strip()[:80]}")
+                    
+        except subprocess.TimeoutExpired:
+            print(f"  ⏱️  TIMEOUT ({timeout}s)")
+        except Exception as e:
+            print(f"  ❌ ERROR: {e}")
+            
+        time.sleep(0.5)  # Brief pause between tests
+        
+    # Final summary
+    print(f"\n📊 SUMMARY")
+    print("=" * 20)
+    print(f"Audio methods successful: {success_count}/{len(methods)}")
+    
+    if success_count > 0:
+        print("✅ Audio system is working!")
+        print("   TTS should work with these fixes.")
+    else:
+        print("❌ All audio methods failed.")
+        print("   Possible causes:")
+        print("   - Audio device permissions")
+        print("   - Hardware conflicts")
+        print("   - System audio services interference")
+        print("   - HDMI audio driver issues")
+        
+    print("\n🔍 Next steps:")
+    print("   1. Run this script: python test_audio_debug.py")
+    print("   2. If audio works here, restart main.py")
+    print("   3. Check system logs: journalctl -u pulseaudio")
+    
+    return 0 if success_count > 0 else 1
+
+if __name__ == "__main__":
+    sys.exit(main())
