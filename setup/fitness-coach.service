@@ -1,13 +1,22 @@
 [Unit]
+<<<<<<< HEAD
 Description=Robot-Gym Fitness Coach
 After=bluetooth.target sound.target network.target
 Wants=bluetooth.target sound.target
+=======
+Description=Robot-Gym Complete Hardware Integration
+Documentation=https://github.com/robot-gym/README.md
+After=bluetooth.target sound.target network.target graphical.target pulseaudio.service
+Wants=bluetooth.target sound.target pulseaudio.service
+Requires=sound.target
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
 
 [Service]
 Type=simple
 User=%USER%
 Group=%USER%
 WorkingDirectory=%INSTALL_DIR%
+<<<<<<< HEAD
 ExecStart=/usr/bin/python3 %INSTALL_DIR%/jetson_client/main.py
 Restart=on-failure
 RestartSec=10
@@ -23,3 +32,36 @@ LimitNOFILE=65536
 
 [Install]
 WantedBy=multi-user.target
+=======
+ExecStartPre=/bin/sleep 10
+ExecStart=/usr/bin/python3 %INSTALL_DIR%/jetson_client/main_integrated.py
+Restart=on-failure
+RestartSec=15
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+# Logging
+StandardOutput=append:%INSTALL_DIR%/logs/robot-gym.log
+StandardError=append:%INSTALL_DIR%/logs/robot-gym.err
+
+# Environment variables
+Environment="PYTHONUNBUFFERED=1"
+Environment="DISPLAY=:0"
+Environment="PULSE_RUNTIME_PATH=/run/user/%i/pulse"
+Environment="XDG_RUNTIME_DIR=/run/user/%i"
+
+# Resource limits
+LimitNOFILE=65536
+MemoryLimit=2G
+CPUQuota=80%
+
+# Security settings
+NoNewPrivileges=true
+PrivateDevices=false
+ProtectHome=false
+ProtectSystem=false
+
+[Install]
+WantedBy=graphical.target
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58

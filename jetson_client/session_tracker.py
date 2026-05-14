@@ -1,5 +1,9 @@
 """
+<<<<<<< HEAD
 SESSION_TRACKER.PY - Progress Tracking + AI Summary (Option 2 & 3)
+=======
+SESSION_TRACKER.PY - Progress Tracking + AI Summary
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
 Saves every session to JSON, generates smart post-session summary,
 tracks progress over time and compares sessions.
 """
@@ -40,7 +44,11 @@ def save_session(session: Dict):
         print(f"⚠️  Could not save session: {e}")
 
 
+<<<<<<< HEAD
 # ── AI Summary Generator (Option 2) ───────────────────────────────────────────
+=======
+# ── AI Summary Generator ───────────────────────────────────────────────────────
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
 
 def generate_summary(session: Dict) -> str:
     """
@@ -142,7 +150,11 @@ def generate_summary(session: Dict) -> str:
         lines.append("")
         lines.append("✅ Perfect form throughout! No errors detected.")
 
+<<<<<<< HEAD
     # ── Progress comparison (Option 3) ────────────────────────────────────────
+=======
+    # ── Progress comparison ────────────────────────────────────────────────────
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
     if prev:
         lines.append("")
         lines.append("📈 Progress vs Last Session:")
@@ -160,7 +172,11 @@ def generate_summary(session: Dict) -> str:
             prev_knee = prev.get('avg_angles', {}).get('avg_knee', 0)
             curr_knee = avg_angles.get('avg_knee', 0)
             if prev_knee > 0 and curr_knee > 0:
+<<<<<<< HEAD
                 knee_diff = prev_knee - curr_knee  # lower = better depth
+=======
+                knee_diff = prev_knee - curr_knee
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
                 if knee_diff > 3:
                     lines.append(f"  ✅ Squat depth improved by {knee_diff:.0f}° since last session!")
                 elif knee_diff < -3:
@@ -185,6 +201,66 @@ def generate_summary(session: Dict) -> str:
     return "\n".join(lines)
 
 
+<<<<<<< HEAD
+=======
+# ── Next-session goal generator ───────────────────────────────────────────────
+
+def _generate_next_goals(session: Dict) -> List[str]:
+    """
+    Generate actionable goals for the next session.
+    Called internally by SessionTracker.finish()
+    """
+    goals = []
+    rep_count = session.get('rep_count', 0)
+    errors = session.get('error_counts', {})
+    angles = session.get('avg_angles', {})
+    prev = session.get('prev_session', None)
+    ex = session.get('exercise', 'squat')
+    
+    # Rep goal
+    if prev:
+        prev_reps = prev.get('rep_count', 0)
+        if rep_count >= prev_reps:
+            goals.append(f"Aim for {rep_count + 3} reps next session")
+        else:
+            goals.append(f"Get back to {prev_reps} reps")
+    else:
+        if rep_count > 0:
+            goals.append(f"Beat your {rep_count} reps next time")
+        else:
+            goals.append("Complete at least 5 reps — focus on setup")
+    
+    # Form goal from top error
+    total_errors = sum(errors.values())
+    if total_errors > 0:
+        top_error = max(errors, key=errors.get)
+        error_labels = {
+            'knees_inward': 'Keep knees out',
+            'depth_insufficient': 'Go deeper',
+            'asymmetry': 'Stay balanced',
+            'back_bent': 'Keep chest up',
+            'hips_too_high': 'Lower hips',
+            'hips_too_low': 'Lift hips'
+        }
+        goal = error_labels.get(top_error, 'Improve form')
+        goals.append(goal)
+    else:
+        goals.append("Maintain perfect form")
+    
+    # Angle-specific advice
+    if ex == 'squat':
+        knee = angles.get('avg_knee', 0)
+        if knee > 120:
+            goals.append(f"Focus on depth — aim for knee angle under 110°")
+    elif ex == 'pushup':
+        elbow = angles.get('avg_elbow', 0)
+        if elbow > 100:
+            goals.append(f"Lower chest further — aim for elbow angle under 90°")
+    
+    return goals[:4]
+
+
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
 # ── SessionTracker class ───────────────────────────────────────────────────────
 
 class SessionTracker:
@@ -197,10 +273,17 @@ class SessionTracker:
         self.exercise     = exercise
         self.start_time   = time.time()
         self.rep_count    = 0
+<<<<<<< HEAD
         self.error_counts = {}
         self.angle_samples = []   # list of angle dicts per frame
         self.frames       = 0
         self.user_id      = ""
+=======
+        self.error_counts: Dict = {}
+        self.angle_samples: List[Dict] = []
+        self.frames       = 0
+        self.user_id      = ''
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
 
     def update(self, rep_count: int, errors: List[str], angles: Dict):
         self.rep_count = rep_count
@@ -211,12 +294,24 @@ class SessionTracker:
 
         if angles:
             self.angle_samples.append(angles.copy())
+<<<<<<< HEAD
             # Keep memory small
             if len(self.angle_samples) > 500:
                 self.angle_samples = self.angle_samples[-500:]
 
     def finish(self) -> Dict:
         """End session, generate summary, save to file."""
+=======
+            if len(self.angle_samples) > 500:
+                self.angle_samples = self.angle_samples[-500:]
+
+    def finish(self, feedback_log: list = None) -> Dict:
+        """
+        End session, generate summary, save to file.
+        feedback_log: list of {'timestamp', 'type', 'message'} dicts
+                      from AppState.feedback_log (optional).
+        """
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
         duration = int(time.time() - self.start_time)
 
         # Average angles over session
@@ -224,7 +319,12 @@ class SessionTracker:
         if self.angle_samples:
             keys = self.angle_samples[0].keys()
             for k in keys:
+<<<<<<< HEAD
                 vals = [s[k] for s in self.angle_samples if k in s and isinstance(s[k], (int, float))]
+=======
+                vals = [s[k] for s in self.angle_samples
+                        if k in s and isinstance(s[k], (int, float))]
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
                 if vals:
                     avg_angles[k] = round(sum(vals) / len(vals), 1)
 
@@ -244,11 +344,19 @@ class SessionTracker:
             'duration_secs': duration,
             'error_counts':  self.error_counts,
             'avg_angles':    avg_angles,
+<<<<<<< HEAD
+=======
+            'feedback_log':  feedback_log or [],
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
             'prev_session':  prev,
         }
 
         summary = generate_summary(session)
         session['summary'] = summary
+<<<<<<< HEAD
+=======
+        session['next_goals'] = _generate_next_goals(session)
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
 
         # Save (without embedding prev recursively)
         to_save = session.copy()
@@ -256,3 +364,116 @@ class SessionTracker:
         save_session(to_save)
 
         return session
+<<<<<<< HEAD
+=======
+
+
+# ── API function for web dashboard ─────────────────────────────────────────────
+
+def generate_next_session_tips(session: dict) -> list:
+    """
+    Generate smart recommendations for next session based on performance.
+    Rule-based tips that sound like AI coaching intelligence.
+    
+    This function is called by the web dashboard's /api/analysis endpoint.
+    
+    Args:
+        session: Session data dict with error_counts, avg_angles, prev_session, etc.
+    
+    Returns:
+        List of tip strings (max 5)
+    """
+    tips = []
+    exercise = session.get('exercise', 'squat')
+    rep_count = session.get('rep_count', 0)
+    errors = session.get('error_counts', {})
+    avg_angles = session.get('avg_angles', {})
+    prev = session.get('prev_session', None)
+    
+    if rep_count == 0:
+        return ["Complete a workout session to get personalized tips!"]
+    
+    total_errors = sum(errors.values())
+    
+    # ── Error-based tips ────────────────────────────────────────────────────────
+    if total_errors > 0:
+        top_error = max(errors, key=errors.get)
+        error_pct = int(errors[top_error] / rep_count * 100) if rep_count > 0 else 0
+        
+        if top_error == 'knees_inward' and error_pct > 30:
+            tips.append("🎯 Focus: Add glute activation exercises to your warmup (clamshells, lateral band walks)")
+            tips.append("💡 Cue: Think 'spread the floor' with your feet during each rep")
+        
+        elif top_error == 'depth_insufficient' and error_pct > 30:
+            tips.append("🎯 Focus: Work on ankle and hip mobility before next session")
+            tips.append("💡 Cue: Aim to drop hips below knee level - 'sit back and down'")
+        
+        elif top_error == 'asymmetry' and error_pct > 25:
+            tips.append("🎯 Focus: Add single-leg exercises (split squats, single-leg RDLs)")
+            tips.append("💡 Cue: Film yourself from the front to check left/right balance")
+        
+        elif top_error == 'back_bent' and error_pct > 25:
+            tips.append("🎯 Focus: Strengthen your core - add planks and dead bugs")
+            tips.append("💡 Cue: 'Chest proud, ribs down' throughout the movement")
+        
+        elif top_error == 'hips_too_high' and error_pct > 30:
+            tips.append("🎯 Focus: Lower your hips to create a straight line from shoulders to heels")
+            tips.append("💡 Cue: Engage your core and squeeze your glutes")
+        
+        elif top_error == 'hips_too_low' and error_pct > 30:
+            tips.append("🎯 Focus: Lift your hips up - imagine a string pulling your belly button to the ceiling")
+            tips.append("💡 Cue: Keep a neutral spine throughout the plank hold")
+    
+    # ── Volume progression tips ─────────────────────────────────────────────────
+    if prev:
+        prev_reps = prev.get('rep_count', 0)
+        diff = rep_count - prev_reps
+        
+        if diff > 5:
+            tips.append("🔥 Excellent progress! You increased reps significantly")
+            tips.append("📈 Next goal: Maintain this level for 2 more sessions, then add 2-3 reps")
+        elif diff > 0:
+            tips.append("✅ Steady progress - keep this momentum going!")
+            tips.append("📈 Next goal: Add 1-2 more reps next session")
+        elif diff < -3:
+            tips.append("💤 Volume dropped - you might need more recovery")
+            tips.append("🛌 Tip: Prioritize sleep and nutrition before next session")
+        else:
+            tips.append("➡️ Reps stable - consider adding intensity (pause reps, tempo)")
+    
+    # ── Form improvement recognition ────────────────────────────────────────────
+    if total_errors == 0:
+        tips.append("🏆 Perfect form this session! Keep up the excellent technique awareness")
+    elif prev:
+        prev_errors = sum(prev.get('error_counts', {}).values())
+        if prev_errors > 0 and total_errors < prev_errors:
+            tips.append("📊 Form improving! Fewer errors than last session")
+    
+    # ── Exercise-specific tips ──────────────────────────────────────────────────
+    if exercise == 'squat':
+        avg_knee = avg_angles.get('avg_knee', 0)
+        if avg_knee > 0 and avg_knee < 100:
+            tips.append("💪 Great squat depth! This is building real strength")
+        elif avg_knee > 120:
+            tips.append("⬇️ Challenge: Try to squat 10° deeper next session")
+    
+    elif exercise == 'pushup':
+        avg_elbow = avg_angles.get('avg_elbow', 0)
+        if avg_elbow > 0 and avg_elbow < 95:
+            tips.append("💪 Full range of motion! Excellent chest-to-floor pushups")
+        elif avg_elbow > 110:
+            tips.append("⬇️ Challenge: Lower your chest closer to the ground")
+    
+    # ── Recovery/intensity balance ──────────────────────────────────────────────
+    if rep_count > 30:
+        tips.append("🎯 High volume session! Make sure to take rest days between workouts")
+    elif rep_count < 10:
+        tips.append("💪 Short session - if this felt easy, try adding 5 more reps next time")
+    
+    # ── Default encouragement ───────────────────────────────────────────────────
+    if not tips:
+        tips.append("💪 Keep training consistently - every session builds strength!")
+        tips.append("📈 Next session: Aim for 2-3 more reps or better form")
+    
+    return tips[:5]
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58

@@ -1,15 +1,40 @@
+<<<<<<< HEAD
 pose:
   min_detection_confidence: 0.5
   min_tracking_confidence: 0.5
+=======
+# FITNESS COACH - Configuration (Jetson Nano 4GB + OAK-D Lite)
+# Standalone — no PC server, no Bluetooth, no LCD
+# ====================================================================
+
+camera:
+  width: 320
+  height: 240
+  fps: 15
+  device: 0
+  use_oakd: true    # OAK-D Lite via DepthAI
+
+pose:
+  model_path: "yolov8n-pose.pt"
+  min_detection_confidence: 0.4
+  min_tracking_confidence: 0.4
+  imgsz: 224
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
 
 biomechanics:
   squat:
     min_knee_angle: 85
     max_knee_angle: 160
+<<<<<<< HEAD
+=======
+    min_hip_angle: 80
+    max_hip_angle: 120
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
   pushup:
     min_elbow_angle: 70
     max_elbow_angle: 160
 
+<<<<<<< HEAD
 tracking:
   iou_threshold: 0.3
   max_lost_frames: 30
@@ -22,3 +47,25 @@ tts:
   enabled: true
   rate: 0
   volume: 100
+=======
+coaching:
+  error_cooldown_sec: 25
+  encouragement_interval_sec: 40
+
+tts:
+  rate: 140
+  volume: 180
+  hdmi_sink: alsa_output.platform-70030000.hda.hdmi-stereo
+
+servo:
+  channel: 0
+  i2c_bus: 1
+  i2c_addr: 0x40
+
+session:
+  duration_minutes: 30
+
+web:
+  enabled: true
+  port: 8080
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58

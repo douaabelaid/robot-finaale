@@ -6,6 +6,10 @@ Date: 2026
 
 import cv2
 import numpy as np
+<<<<<<< HEAD
+=======
+import os
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
 from typing import List, Dict, Tuple, Optional
 
 
@@ -24,6 +28,35 @@ class PoseEstimator:
         try:
             from ultralytics import YOLO
             model_path = self.config.get('model_path', 'yolov8n-pose.pt')
+<<<<<<< HEAD
+=======
+            
+            # Expand user path (~/models/...)
+            model_path = os.path.expanduser(model_path)            
+            # Try alternative locations if model not found in current directory
+            if not os.path.exists(model_path):
+                alternative_paths = [
+                    os.path.expanduser('~/models/yolov8n-pose.pt'),
+                    os.path.expanduser('~/yolov8n-pose.pt'),
+                    '/tmp/yolov8n-pose.pt',
+                    'yolov8n-pose.pt'
+                ]
+                for alt_path in alternative_paths:
+                    if os.path.exists(alt_path):
+                        model_path = alt_path
+                        break
+            
+            print(f"🔄 Loading YOLOv8-pose from: {model_path}")
+            
+            if not os.path.exists(model_path):
+                print(f"❌ Model file not found: {model_path}")
+                print(f"Please download manually:")
+                print(f"  mkdir -p ~/models")
+                print(f"  cd ~/models") 
+                print(f"  wget https://github.com/ultralytics/assets/releases/download/v8.4.0/yolov8n-pose.pt")
+                raise FileNotFoundError(f"Model file not found: {model_path}")
+            
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
             self.model = YOLO(model_path)
             print(f"âœ… YOLOv8-pose loaded: {model_path}")
         except Exception as e:
@@ -163,4 +196,35 @@ class PoseEstimator:
         return frame
 
     def close(self):
+<<<<<<< HEAD
         print("ðŸ›‘ PoseEstimator closed")
+=======
+        print("ðŸ›‘ PoseEstimator closed")
+
+
+class OptimizedPoseEstimator(PoseEstimator):
+    """
+    Optimized version of PoseEstimator for enhanced performance.
+    Inherits from PoseEstimator and adds additional optimizations.
+    """
+
+    def __init__(self, config: dict = None):
+        super().__init__(config)
+        # Add any additional initialization or optimizations here
+
+    def process(self, frame: np.ndarray, person_bbox: Optional[Tuple[int, int, int, int]] = None) -> Optional[Dict]:
+        """
+        Optimized full pose estimation on frame.
+        Returns landmark dict or None.
+        """
+        try:
+            # Use the base class process method
+            result = super().process(frame, person_bbox)
+            if result:
+                # Add any additional processing or optimizations here
+                result['optimized'] = True  # Example of adding extra data
+            return result
+        except Exception as e:
+            print(f"⚠️ Optimized pose estimation error: {e}")
+        return None
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58

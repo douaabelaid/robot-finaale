@@ -1,6 +1,10 @@
 """
 web_interface.py — Fitness Coach Web Dashboard
 Professional UI - Clean & Modern
+<<<<<<< HEAD
+=======
+Includes Analysis page for post-session breakdown
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
 """
 
 import io
@@ -24,7 +28,11 @@ SESSIONS_FILE = os.path.join(_HERE, 'sessions.json')
 
 
 def get_local_ip():
+<<<<<<< HEAD
     return "10.109.159.83"
+=======
+    return "10.125.223.83"
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
 
 
 def load_sessions():
@@ -52,6 +60,10 @@ class AppState:
             'ai_ready':        False,
             'user_id':         '',
             'body_visible':    False,
+<<<<<<< HEAD
+=======
+            'last_session_available': False,
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
         }
         self.command_queue = queue.Queue()
         self.feedback_log  = []
@@ -156,6 +168,48 @@ class WebInterface:
         def history_page():
             return render_template_string(HISTORY_HTML)
 
+<<<<<<< HEAD
+=======
+        @self.app.route('/analysis')
+        def analysis_page():
+            return render_template_string(ANALYSIS_HTML)
+        
+        @self.app.route('/api/analysis')
+        def api_analysis():
+            user_id = request.args.get('user', '')
+            sessions = load_sessions()
+            
+            if user_id:
+                sessions = [s for s in sessions if s.get('user_id', '') == user_id]
+            
+            if not sessions:
+                return jsonify({
+                    'error': 'No sessions found',
+                    'message': 'Complete a workout first to see analysis!'
+                })
+            
+            last_session = sessions[-1]
+            
+            from session_tracker import generate_next_session_tips
+            tips = generate_next_session_tips(last_session)
+            
+            return jsonify({
+                'session': last_session,
+                'tips': tips,
+                'total_sessions': len(sessions)
+            })
+
+        @self.app.route('/api/test_connection')
+        def test_connection():
+            """Test endpoint for connectivity check."""
+            return jsonify({
+                'status': 'connected',
+                'server_time': time.time(),
+                'server_ip': get_local_ip(),
+                'message': 'Connection successful!'
+            })
+
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
         @self.app.route('/qr')
         def qr_code():
             if not _QRCODE_AVAILABLE:
@@ -468,7 +522,12 @@ DASHBOARD_HTML = '''<!DOCTYPE html>
     .history-row {
       display: flex;
       justify-content: flex-end;
+<<<<<<< HEAD
       margin-top: 4px;
+=======
+      gap: 10px;
+      margin-top: 8px;
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
     }
     .btn-history {
       background: var(--main);
@@ -483,6 +542,15 @@ DASHBOARD_HTML = '''<!DOCTYPE html>
       letter-spacing: 0.03em;
     }
     .btn-history:hover { background: var(--accent); }
+<<<<<<< HEAD
+=======
+    .btn-history:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-analysis {
+      background: var(--primary);
+      color: #fff;
+    }
+    .btn-analysis:hover { background: #4a9c5a; }
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
 
     .pulse { animation: pulse 0.55s ease-in-out; }
     @keyframes pulse { 0%,100%{transform:scale(1);} 50%{transform:scale(1.1);} }
@@ -592,6 +660,13 @@ DASHBOARD_HTML = '''<!DOCTYPE html>
           <button class="btn-ex" onclick="setExercise('plank')">PLANK</button>
         </div>
         <div class="history-row">
+<<<<<<< HEAD
+=======
+          <button class="btn-history btn-analysis" id="analysisBtn" 
+                  onclick="goToAnalysis()" disabled>
+            ANALYSIS
+          </button>
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
           <button class="btn-history"
                   onclick="window.location='/history'+(currentUserId?'?user='+currentUserId:'')">
             SESSION HISTORY
@@ -652,8 +727,20 @@ function updateDashboard(d) {
     bs.className   = 'body-status not-visible';
   }
 
+<<<<<<< HEAD
   if (d.locked !== isLocked) { isLocked = d.locked; updateLockUI(d.locked, d.user_id||''); }
   if (d.user_id && d.user_id !== currentUserId) { currentUserId = d.user_id; updateUserBadge(d.user_id); }
+=======
+  if (d.locked !== isLocked) { 
+    isLocked = d.locked; 
+    updateLockUI(d.locked, d.user_id||''); 
+    updateAnalysisButton(!d.locked);
+  }
+  if (d.user_id && d.user_id !== currentUserId) { 
+    currentUserId = d.user_id; 
+    updateUserBadge(d.user_id); 
+  }
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
 }
 
 function updateLockUI(locked, userId) {
@@ -683,6 +770,29 @@ function updateUserBadge(userId) {
   currentUserId = userId;
 }
 
+<<<<<<< HEAD
+=======
+function updateAnalysisButton(enabled) {
+  const btn = document.getElementById('analysisBtn');
+  if (!btn) return;
+  
+  fetch('/api/summary').then(r=>r.json()).then(d => {
+    const hasSessions = d.sessions && d.sessions.length > 0;
+    if (hasSessions && enabled) {
+      btn.disabled = false;
+    } else {
+      btn.disabled = true;
+    }
+  }).catch(() => {
+    btn.disabled = true;
+  });
+}
+
+function goToAnalysis() {
+  window.location='/analysis'+(currentUserId?'?user='+currentUserId:'');
+}
+
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
 function handleLock() { sendCmd('lock'); }
 function handleReset() {
   sendCmd('reset');
@@ -708,9 +818,17 @@ function pollAiStatus() {
     document.getElementById('aiLabel').textContent=d.ai_model?'AI Ready':'Rule-Based AI';
   }).catch(()=>{});
 }
+<<<<<<< HEAD
 connectSSE();
 setInterval(pollAiStatus,5000);
 pollAiStatus();
+=======
+
+connectSSE();
+setInterval(pollAiStatus,5000);
+pollAiStatus();
+updateAnalysisButton(true);
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
 </script>
 </body>
 </html>'''
@@ -908,3 +1026,363 @@ fetch(apiUrl).then(r=>r.json()).then(data => {
 });
 </script>
 </body></html>'''
+<<<<<<< HEAD
+=======
+
+
+# =============================================================================
+# ANALYSIS HTML (NEW!)
+# =============================================================================
+ANALYSIS_HTML = '''<!DOCTYPE html>
+<html><head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Session Analysis</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body {
+  font-family:"Segoe UI",Arial,sans-serif;
+  background:#f4f7fb;
+  min-height:100vh;
+  color:#23272b;
+}
+.topbar {
+  background:#294059;
+  color:#fff;
+  padding:22px 28px;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  box-shadow:0 2px 10px rgba(41,64,89,0.13);
+}
+.topbar h1 { font-size:1.5rem; font-weight:700; }
+.topbar .sub { font-size:0.85rem; color:#a0b4c8; margin-top:3px; }
+.back-btn {
+  background:rgba(255,255,255,0.12);
+  border:1px solid rgba(255,255,255,0.22);
+  color:#fff;
+  padding:8px 20px;
+  border-radius:8px;
+  text-decoration:none;
+  font-weight:600;
+  font-size:0.9rem;
+  transition:background 0.15s;
+}
+.back-btn:hover { background:rgba(255,255,255,0.22); }
+.container { max-width:900px; margin:28px auto; padding:0 18px; }
+
+.card {
+  background:#fff;
+  border-radius:14px;
+  box-shadow:0 2px 12px rgba(41,64,89,0.07);
+  padding:22px;
+  margin-bottom:18px;
+}
+.card-title {
+  font-size:0.78rem;
+  font-weight:700;
+  color:#aaa;
+  letter-spacing:0.1em;
+  margin-bottom:14px;
+}
+
+.session-header {
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:10px;
+  margin-bottom:18px;
+}
+.exercise-name {
+  font-size:1.8rem;
+  font-weight:800;
+  color:#294059;
+}
+.session-date {
+  font-size:0.85rem;
+  color:#888;
+}
+
+.stats-grid {
+  display:grid;
+  grid-template-columns:repeat(auto-fit, minmax(120px, 1fr));
+  gap:12px;
+  margin-bottom:18px;
+}
+.stat-box {
+  background:#f9fafb;
+  border-radius:10px;
+  padding:14px;
+  text-align:center;
+  border:1.5px solid #e8eef5;
+}
+.stat-value {
+  font-size:2rem;
+  font-weight:900;
+  color:#58b368;
+}
+.stat-label {
+  font-size:0.7rem;
+  color:#888;
+  font-weight:600;
+  letter-spacing:0.08em;
+  margin-top:4px;
+}
+
+.error-list {
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+}
+.error-item {
+  display:flex;
+  align-items:center;
+  gap:10px;
+  padding:10px 14px;
+  background:#fff5f8;
+  border-left:3px solid #ed254e;
+  border-radius:6px;
+}
+.error-icon {
+  font-size:1.2rem;
+  min-width:24px;
+}
+.error-text {
+  flex:1;
+  font-size:0.9rem;
+  font-weight:600;
+  color:#ed254e;
+}
+.error-count {
+  font-size:0.8rem;
+  color:#888;
+}
+
+.perfect-form {
+  text-align:center;
+  padding:20px;
+  background:#e6faec;
+  border-radius:10px;
+  color:#2d8c4e;
+  font-size:1.1rem;
+  font-weight:700;
+}
+
+.angles-grid {
+  display:grid;
+  grid-template-columns:repeat(auto-fit, minmax(140px, 1fr));
+  gap:10px;
+}
+.angle-box {
+  background:#f4faf5;
+  border-radius:10px;
+  padding:12px;
+  text-align:center;
+  border:1.5px solid #d0e8d5;
+}
+.angle-value {
+  font-size:1.5rem;
+  font-weight:800;
+  color:#58b368;
+}
+.angle-label {
+  font-size:0.7rem;
+  color:#888;
+  font-weight:600;
+  letter-spacing:0.08em;
+  margin-top:4px;
+}
+
+.progress-item {
+  padding:10px 14px;
+  background:#e8f4fd;
+  border-left:3px solid:#0077b6;
+  border-radius:6px;
+  margin-bottom:8px;
+  display:flex;
+  align-items:center;
+  gap:10px;
+}
+.progress-icon { font-size:1.2rem; }
+.progress-text { font-size:0.9rem; font-weight:600; color:#0077b6; }
+
+.tips-list {
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+}
+.tip-item {
+  padding:12px 16px;
+  background:linear-gradient(135deg, #fff9e6 0%, #fff3cc 100%);
+  border-left:4px solid #f9dc5c;
+  border-radius:8px;
+  font-size:0.9rem;
+  line-height:1.6;
+  color:#856404;
+}
+.tip-item strong { color:#5a4203; }
+
+.no-data {
+  text-align:center;
+  color:#aaa;
+  margin-top:60px;
+  font-size:1.1rem;
+}
+</style>
+</head>
+<body>
+<div class="topbar">
+  <div>
+    <h1>Session Analysis</h1>
+    <div class="sub">AI-Powered Performance Breakdown</div>
+  </div>
+  <a href="/" class="back-btn">Back to Dashboard</a>
+</div>
+
+<div class="container">
+  <div id="content"><p class="no-data">Loading analysis...</p></div>
+</div>
+
+<script>
+const params = new URLSearchParams(window.location.search);
+const userId = params.get('user') || '';
+const apiUrl = '/api/analysis' + (userId ? '?user='+encodeURIComponent(userId) : '');
+
+fetch(apiUrl).then(r=>r.json()).then(data => {
+  const content = document.getElementById('content');
+  
+  if (data.error) {
+    content.innerHTML = '<p class="no-data">'+data.message+'</p>';
+    return;
+  }
+  
+  const s = data.session;
+  const tips = data.tips || [];
+  
+  let html = '';
+  
+  // Session Header
+  html += '<div class="card">' +
+          '<div class="session-header">' +
+          '<div><div class="exercise-name">' + (s.exercise||'squat').toUpperCase() + '</div>' +
+          '<div class="session-date">' + (s.date||'') + '</div></div>' +
+          '</div>' +
+          '<div class="stats-grid">' +
+          '<div class="stat-box"><div class="stat-value">' + (s.rep_count||0) + '</div>' +
+          '<div class="stat-label">REPETITIONS</div></div>' +
+          '<div class="stat-box"><div class="stat-value">' + Math.floor((s.duration_secs||0)/60) + 'm</div>' +
+          '<div class="stat-label">DURATION</div></div>' +
+          '<div class="stat-box"><div class="stat-value">' + data.total_sessions + '</div>' +
+          '<div class="stat-label">TOTAL SESSIONS</div></div>' +
+          '</div></div>';
+  
+  // Form Errors
+  const errors = s.error_counts || {};
+  const totalErrors = Object.values(errors).reduce((a,b)=>a+b, 0);
+  
+  html += '<div class="card"><div class="card-title">FORM ANALYSIS</div>';
+  
+  if (totalErrors > 0) {
+    html += '<div class="error-list">';
+    const errorLabels = {
+      'knees_inward': 'Knees caving inward',
+      'depth_insufficient': 'Insufficient depth',
+      'asymmetry': 'Left/right imbalance',
+      'back_bent': 'Back rounding',
+      'forward_lean': 'Excessive forward lean',
+      'hips_too_high': 'Hips too high (plank)',
+      'hips_too_low': 'Hips too low (plank)'
+    };
+    Object.entries(errors).sort((a,b)=>b[1]-a[1]).forEach(([err, count]) => {
+      const pct = Math.round(count / s.rep_count * 100);
+      const icon = pct > 50 ? '🔴' : pct > 25 ? '🟡' : '🟢';
+      const label = errorLabels[err] || err.replace(/_/g,' ');
+      html += '<div class="error-item">' +
+              '<span class="error-icon">'+icon+'</span>' +
+              '<span class="error-text">'+label+'</span>' +
+              '<span class="error-count">'+count+'x ('+pct+'%)</span></div>';
+    });
+    html += '</div>';
+  } else {
+    html += '<div class="perfect-form">✅ Perfect form! No errors detected</div>';
+  }
+  html += '</div>';
+  
+  // Joint Angles
+  const angles = s.avg_angles || {};
+  if (Object.keys(angles).length > 0) {
+    html += '<div class="card"><div class="card-title">JOINT ANGLES</div>' +
+            '<div class="angles-grid">';
+    Object.entries(angles).forEach(([k, v]) => {
+      const label = k.replace(/_/g,' ').toUpperCase();
+      html += '<div class="angle-box">' +
+              '<div class="angle-value">' + Math.round(v) + '°</div>' +
+              '<div class="angle-label">' + label + '</div></div>';
+    });
+    html += '</div></div>';
+  }
+  
+  // Progress vs Previous
+  if (s.prev_session) {
+    const prev = s.prev_session;
+    html += '<div class="card"><div class="card-title">PROGRESS COMPARISON</div>';
+    
+    const repDiff = s.rep_count - (prev.rep_count || 0);
+    if (repDiff > 0) {
+      html += '<div class="progress-item">' +
+              '<span class="progress-icon">🆙</span>' +
+              '<span class="progress-text">+' + repDiff + ' more reps than last session (' +
+              prev.rep_count + ' → ' + s.rep_count + ')</span></div>';
+    } else if (repDiff < 0) {
+      html += '<div class="progress-item">' +
+              '<span class="progress-icon">📉</span>' +
+              '<span class="progress-text">' + Math.abs(repDiff) + ' fewer reps (' +
+              prev.rep_count + ' → ' + s.rep_count + ')</span></div>';
+    }
+    
+    // Angle comparison
+    if (s.exercise === 'squat') {
+      const prevKnee = (prev.avg_angles || {}).avg_knee || 0;
+      const currKnee = angles.avg_knee || 0;
+      if (prevKnee > 0 && currKnee > 0) {
+        const kneeDiff = prevKnee - currKnee;
+        if (kneeDiff > 3) {
+          html += '<div class="progress-item">' +
+                  '<span class="progress-icon">✅</span>' +
+                  '<span class="progress-text">Depth improved by ' + Math.round(kneeDiff) + '°!</span></div>';
+        }
+      }
+    }
+    
+    // Error comparison
+    const prevErrors = Object.values(prev.error_counts || {}).reduce((a,b)=>a+b, 0);
+    if (totalErrors < prevErrors && prevErrors > 0) {
+      html += '<div class="progress-item">' +
+              '<span class="progress-icon">✅</span>' +
+              '<span class="progress-text">Form improved! Fewer errors (' +
+              prevErrors + ' → ' + totalErrors + ')</span></div>';
+    }
+    
+    html += '</div>';
+  }
+  
+  // Next Session Tips
+  if (tips.length > 0) {
+    html += '<div class="card"><div class="card-title">NEXT SESSION RECOMMENDATIONS</div>' +
+            '<div class="tips-list">';
+    tips.forEach(tip => {
+      html += '<div class="tip-item">' + tip + '</div>';
+    });
+    html += '</div></div>';
+  }
+  
+  content.innerHTML = html;
+  
+}).catch(err => {
+  document.getElementById('content').innerHTML =
+    '<p class="no-data">Could not load analysis.<br>' + err + '</p>';
+});
+</script>
+</body></html>'''
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58

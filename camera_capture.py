@@ -28,7 +28,11 @@ class OakDCapture:
         self.device = dai.Device(self.pipeline)
         self.queue = self.device.getOutputQueue(name="rgb", maxSize=4, blocking=False)
         self.running = True
+<<<<<<< HEAD
         print(f"âœ… OAK-D Lite started ({self.width}x{self.height} @ {self.fps} fps)")
+=======
+        print(f"✔ OAK-D Lite started ({self.width}x{self.height} @ {self.fps} fps)")
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
         return True
 
     def read(self):
@@ -43,4 +47,8 @@ class OakDCapture:
 
     def stop(self):
         self.running = False
+<<<<<<< HEAD
         print("ðŸ›‘ Camera stopped")
+=======
+        print("✔ Camera stopped")
+>>>>>>> e51caa3235f3b42600f41ca5d6fa3d021b33de58
