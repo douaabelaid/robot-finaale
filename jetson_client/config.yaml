@@ -1,49 +1,49 @@
-# FITNESS COACH V2 - Jetson Standalone Configuration
-# No PC server dependencies - everything runs locally!
+server:
+  pc_url: 192.168.1.14
+  port: 5000
+  timeout_sec: 8
 
 camera:
-  source: 0  # USB camera or OAK-D
-  width: 640
-  height: 480
-  fps: 30
+  width: 320
+  height: 240
+  fps: 15
+  device: 0
 
 pose:
-  model_complexity: 1
-  min_detection_confidence: 0.5
-  min_tracking_confidence: 0.5
+  model_path: /home/pfe/yolov8n-pose.pt
+  imgsz: 192
+  device: cuda:0
+  conf: 0.35
+  min_detection_confidence: 0.4
+  min_tracking_confidence: 0.4
 
 biomechanics:
   squat:
-    knee_angle_min: 70
-    hip_angle_min: 80
-    back_straightness_threshold: 20
+    min_knee_angle: 85
+    max_knee_angle: 160
   pushup:
-    elbow_angle_min: 60
-    back_straightness_threshold: 15
+    min_elbow_angle: 70
+    max_elbow_angle: 160
 
-# ✅ LOCAL coaching configuration (no PC server!)
 coaching:
-  error_cooldown_sec: 30
-  encouragement_interval_sec: 60
-  ai_timeout_sec: 4
-  use_ai: true  # facebook/opt-125m model
+  error_cooldown_sec: 25
+  encouragement_interval_sec: 40
+
+tracking:
+  lock_duration: 1800
+  tracking_lost_threshold: 5.0
 
 tts:
-  engine: "pyttsx3"  # or "espeak" 
-  rate: 180
-  volume: 0.9
-
-web:
-  port: 8080
-  host: "0.0.0.0"
+  rate: 160
+  pitch: 40
 
 lcd:
-  enabled: false
+  enabled: true
   i2c_address: 0x27
+  i2c_bus: 1
 
-servo:
+bluetooth:
   enabled: false
-  pan_pin: 11
-  tilt_pin: 13
-  center_pan: 90
-  center_tilt: 90
+  device_mac: auto
+  auto_connect: true
+  device_name: ""

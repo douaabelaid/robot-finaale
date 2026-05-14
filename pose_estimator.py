@@ -38,7 +38,7 @@ class PoseEstimator:
         Returns list of {'bbox': (x1,y1,x2,y2), 'confidence': float}
         """
         try:
-            imgsz = self.config.get('imgsz', 224)
+            imgsz = self.config.get('imgsz', 256)
             conf  = self.config.get('conf',  0.4)
             device = self.config.get('device', 0)
             results = self.model(

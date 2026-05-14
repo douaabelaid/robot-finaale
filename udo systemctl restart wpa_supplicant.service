@@ -1,0 +1,16 @@
+● wpa_supplicant.service - WPA supplicant
+   Loaded: loaded (/lib/systemd/system/wpa_supplicant.service; enabled; vendor preset: enabled)
+   Active: inactive (dead) since Tue 2026-04-14 14:33:06 CET; 20s ago
+  Process: 12905 ExecStart=/sbin/wpa_supplicant -u -s -O /run/wpa_supplicant (code=exited, status=0/SUCCESS)
+ Main PID: 12905 (code=exited, status=0/SUCCESS)
+
+أفريل 14 14:33:05 ubuntu systemd[1]: Starting WPA supplicant...
+أفريل 14 14:33:05 ubuntu systemd[1]: Started WPA supplicant.
+أفريل 14 14:33:05 ubuntu wpa_supplicant[12905]: [0;1;39m[0;1;31m[0;1;39mSuccessfully initialized wpa_supplicant[0m
+أفريل 14 14:33:05 ubuntu wpa_supplicant[12905]: [0;1;39m[0;1;31m[0;1;39mctrl_iface exists and seems to be in use - cannot override it[0m
+أفريل 14 14:33:05 ubuntu wpa_supplicant[12905]: [0;1;39m[0;1;31m[0;1;39mDelete '/run/wpa_supplicant/wlan0' manually if it is not used anymore[0m
+أفريل 14 14:33:05 ubuntu wpa_supplicant[12905]: [0;1;31m[0;1;39m[0;1;31mFailed to initialize control interface '/run/wpa_supplicant'.[0m
+                                                     [0;1;31mYou may have another wpa_supplicant process already running or the file was[0m
+                                                     [0;1;31mleft by an unclean termination of wpa_supplicant in which case you will need[0m
+                                                     [0;1;31mto manually remove this file before starting wpa_supplicant again.[0m
+أفريل 14 14:33:05 ubuntu wpa_supplicant[12905]: [0;1;39m[0;1;31m[0;1;39mnl80211: deinit ifname=wlan0 disabled_11b_rates=0[0m

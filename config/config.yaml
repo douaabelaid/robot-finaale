@@ -1,64 +1,24 @@
-# FITNESS COACH - Configuration (Jetson Nano 4GB + OAK-D Lite IMX378)
-# =======================================================================
-
-camera:
-  width: 320        # Reduced from 640 â€” 4x fewer pixels for higher FPS on Jetson Nano
-  height: 240       # Reduced from 480
-  fps: 10
-  device: 0
-  use_oakd: true    # Use OAK-D Lite via DepthAI
-
 pose:
-  model_path: "yolov8n-pose.pt"
-  min_detection_confidence: 0.4
-  min_tracking_confidence: 0.4
-  model_complexity: 0
-  imgsz: 224            # Smallest YOLO inference size â†’ max speed on Nano
+  min_detection_confidence: 0.5
+  min_tracking_confidence: 0.5
 
 biomechanics:
   squat:
     min_knee_angle: 85
     max_knee_angle: 160
-    min_hip_angle: 80
-    max_hip_angle: 120
   pushup:
     min_elbow_angle: 70
     max_elbow_angle: 160
 
+tracking:
+  iou_threshold: 0.3
+  max_lost_frames: 30
+
 coaching:
-  error_cooldown_sec: 10
-  encouragement_interval_sec: 60
-  server_url: "http://127.0.0.1:5000"
-  timeout_sec: 8
+  feedback_interval: 5
+  use_ollama: false
 
 tts:
-  rate: 165
-  volume: 1.0
-  voice: male
-
-session:
-  duration_minutes: 30
-
-web:
   enabled: true
-  port: 8080
-  
-#SERVER CONFIG (PC <-> Jetson) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-server:
-  pc_url: "127.0.0.1"       # â† use this when testing on PC
-  # pc_url: "192.168.100.10" # â† uncomment when Jetson connects to PC over LAN
-  port: 5000
-  timeout_sec: 8
-  health_check: true
-#HARDWARE - LCD DISPLAY (HD44780 via I2C) â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€
-lcd:
-  enabled: true
-  i2c_address: 0x27  # Adresse I2C du PCF8574 (peut être 0x3F sur certains modules)
-  bus: 1             # Bus I2C (1 pour Jetson Nano)
-
-#HARDWARE - BLUETOOTH AUDIO (via Bluetooth) â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€
-bluetooth:
-  enabled: true
-  device_mac: "auto"         # "auto" pour scan automatique, ou "XX:XX:XX:XX:XX:XX" pour MAC fixe
-  auto_connect: true         # Connexion automatique au démarrage
-  device_name: "Speaker"     # Nom de l'appareil à chercher en mode auto (optionnel)
+  rate: 0
+  volume: 100
