@@ -19,3 +19,6 @@ Python · OpenCV · YOLO · NVIDIA Jetson Nano · Linux
 ## Project status
 
 Functional academic prototype.
+
+<img width="472" height="462" alt="gym" src="https://github.com/user-attachments/assets/9abeea05-fff7-4680-9238-0d5d37825dbb" />
+
